@@ -6,10 +6,49 @@
 package resty
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/url"
 	"testing"
 )
+
+func TestRedirectEquivalentDefaultPorts(t *testing.T) {
+	for _, tc := range []struct {
+		name, from, to string
+		want           string
+	}{
+		{"implicit to explicit", "service.example", "service.example:80", "Bearer test-token"},
+		{"explicit to implicit", "service.example:80", "service.example", "Bearer test-token"},
+		{"different port", "service.example", "service.example:81", ""},
+		{"different host", "service.example", "other.example:80", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			received := make(chan string, 1)
+			server := createTestServer(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/start" {
+					http.Redirect(w, r, "http://"+tc.to+"/final", http.StatusFound)
+					return
+				}
+				received <- r.Header.Get("Authorization")
+				_, _ = w.Write([]byte("done"))
+			})
+			defer server.Close()
+			client := dcnl().SetTransport(&http.Transport{
+				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+				},
+			}).SetRedirectPolicy(RedirectFlexiblePolicy(5))
+			defer client.Close()
+
+			_, err := client.R().SetHeader("Authorization", "Bearer test-token").Get("http://" + tc.from + "/start")
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertEqual(t, tc.want, <-received)
+		})
+	}
+}
 
 func mustReq(t *testing.T, method, rawURL string) *http.Request {
 	t.Helper()
@@ -25,10 +64,15 @@ func TestSameOrigin(t *testing.T) {
 		expect bool
 	}{
 		{"identical", "https://a.com/x", "https://a.com/y", true},
+		{"HTTP implicit port", "http://a.com/x", "http://a.com:80/y", true},
+		{"HTTP explicit port", "http://a.com:80/x", "http://a.com/y", true},
+		{"HTTPS implicit port", "https://a.com/x", "https://a.com:443/y", true},
+		{"HTTPS explicit port", "https://a.com:443/x", "https://a.com/y", true},
 		{"case-insensitive host", "https://A.com/x", "https://a.com/y", true},
 		{"scheme downgrade", "http://a.com/x", "https://a.com/y", false},
 		{"different host", "https://a.com/x", "https://b.com/y", false},
 		{"explicit port differs", "https://a.com:8443/x", "https://a.com/y", false},
+		{"other scheme", "custom://a.com/x", "custom://a.com/y", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			au, _ := url.Parse(tc.a)
