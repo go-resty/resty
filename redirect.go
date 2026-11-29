@@ -135,11 +135,20 @@ var redirectBodyHeaders = []string{
 	"Content-Location",
 }
 
-// sameOrigin reports whether two URLs share a scheme and a host. Host alone is
-// not enough: the default port is elided, so an https to http downgrade of the
-// same hostname compares equal on Host and would look like a same-origin hop.
+// sameOrigin compares schemes and hosts, treating an explicit HTTP or HTTPS
+// default port as equivalent to an omitted port.
 func sameOrigin(a, b *url.URL) bool {
-	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+	host := func(u *url.URL) string {
+		switch strings.ToLower(u.Scheme) {
+		case "http":
+			return strings.TrimSuffix(u.Host, ":80")
+		case "https":
+			return strings.TrimSuffix(u.Host, ":443")
+		default:
+			return u.Host
+		}
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(host(a), host(b))
 }
 
 // leftOrigin reports whether any hop so far targeted an origin other than the
