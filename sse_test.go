@@ -78,6 +78,29 @@ func TestSSESourceLeadingBOM(t *testing.T) {
 	}
 }
 
+func TestSSESourceEmptyBlocks(t *testing.T) {
+	for _, newline := range []string{"\n", "\r\n", "\r"} {
+		t.Run(fmt.Sprintf("newline=%q", newline), func(t *testing.T) {
+			stream := strings.ReplaceAll("\n\ndata: first\n\n\n\n: heartbeat\n\ndata: second\n\n\n\n", "\n", newline)
+			ts := createTestServer(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set(hdrContentTypeKey, "text/event-stream")
+				_, _ = io.WriteString(w, stream)
+			})
+			defer ts.Close()
+
+			var messages []string
+			var parseErrors []error
+			es := NewSSESource().SetURL(ts.URL).SetRetryCount(0).
+				OnMessage(func(value any) { messages = append(messages, value.(*SSE).Data) }, nil).
+				OnError(func(err error) { parseErrors = append(parseErrors, err) })
+
+			assertErrorIs(t, io.EOF, es.Get())
+			assertEqual(t, []string{"first", "second"}, messages)
+			assertEqual(t, 0, len(parseErrors), "empty blocks must not report parsing errors")
+		})
+	}
+}
+
 func TestSSESourceMultipleEventTypes(t *testing.T) {
 	type userEvent struct {
 		UserName string    `json:"username"`
