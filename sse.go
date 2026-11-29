@@ -943,10 +943,6 @@ var parseEvent = parseEventFunc
 // event value parsing logic obtained and modified for Resty processing flow.
 // https://github.com/r3labs/sse/blob/c6d5381ee3ca63828b321c16baa008fd6c0b4564/client.go#L322
 func parseEventFunc(msg []byte) (*rawSSE, error) {
-	if len(msg) < 1 {
-		return nil, errors.New("resty:sse: event message was empty")
-	}
-
 	e := newRawEvent()
 
 	// Split lines on LF or CR per WHATWG HTML §9.2.5; FieldsFunc collapses CRLF.
