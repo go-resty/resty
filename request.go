@@ -181,6 +181,7 @@ func (r *Request) WithContext(ctx context.Context) *Request {
 	*rr = *r
 	rr.ctx = ctx
 	rr.baseCtx = ctx
+	rr.trace = nil
 	return rr
 }
 
@@ -1236,6 +1237,10 @@ func (r *Request) SetRetryAllowNonIdempotent(b bool) *Request {
 // See [Client.SetTrace]
 func (r *Request) SetTrace(t bool) *Request {
 	r.IsTrace = t
+	if !t && r.trace != nil {
+		r.trace.disable()
+		r.trace = nil
+	}
 	return r
 }
 
@@ -1741,6 +1746,7 @@ func (r *Request) Clone(ctx context.Context) *Request {
 	// reset values
 	rr.StartTime = time.Time{}
 	rr.Attempt = 0
+	rr.trace = nil
 	rr.initTraceIfEnabled()
 	rr.values = make(map[string]any)
 	rr.multipartErrChan = nil
@@ -1860,6 +1866,9 @@ func (r *Request) initValuesMap() {
 
 func (r *Request) initTraceIfEnabled() {
 	if r.IsTrace {
+		if r.trace != nil {
+			r.trace.disable()
+		}
 		r.trace = new(clientTrace)
 		base := r.baseCtx
 		if base == nil {
