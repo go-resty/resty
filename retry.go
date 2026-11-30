@@ -151,6 +151,12 @@ type backoffWithJitter struct {
 }
 
 func (b *backoffWithJitter) NextWaitDuration(c *Client, res *Response, err error, attempt int) (time.Duration, error) {
+	// A custom strategy decides the delay for every retry; Retry-After is only
+	// a fallback for the default backoff.
+	if res != nil && res.Request != nil && res.Request.RetryDelayStrategy != nil {
+		return res.Request.RetryDelayStrategy(res, err)
+	}
+
 	if res != nil {
 		if res.StatusCode() == http.StatusTooManyRequests || res.StatusCode() == http.StatusServiceUnavailable {
 			if delay, ok := parseRetryAfterHeader(res.Header().Get(hdrRetryAfterKey)); ok {
@@ -164,12 +170,7 @@ func (b *backoffWithJitter) NextWaitDuration(c *Client, res *Response, err error
 		b.max = maxInt
 	}
 
-	if res == nil || res.Request.RetryDelayStrategy == nil {
-		return b.balanceMinMax(b.defaultDelayStrategy(attempt)), nil
-	}
-
-	// invoke custom retry delay strategy
-	return res.Request.RetryDelayStrategy(res, err)
+	return b.balanceMinMax(b.defaultDelayStrategy(attempt)), nil
 }
 
 // defaultDelayStrategy returns capped exponential backoff with jitter.
