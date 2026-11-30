@@ -607,9 +607,11 @@ func handleRequestBody(c *Client, r *Request) error {
 			r.Body = bytes.NewReader(v)
 		}
 
-		if r.Attempt == 1 && r.RetryCount > 0 {
+		if (r.Attempt == 1 || !r.bodyReaderOffsetSet) && r.RetryCount > 0 {
 			if rs, ok := r.Body.(io.ReadSeeker); ok {
 				r.bodyReaderOffset, r.bodyReaderOffsetErr = rs.Seek(0, io.SeekCurrent)
+				r.bodyReaderOffsetSet = true
+				return nil
 			}
 		}
 

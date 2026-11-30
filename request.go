@@ -97,6 +97,7 @@ type Request struct {
 	bodyBuf                *bytes.Buffer
 	bodyReaderOffset       int64
 	bodyReaderOffsetErr    error
+	bodyReaderOffsetSet    bool
 	trace                  *clientTrace
 	log                    Logger
 	baseURL                string
@@ -476,6 +477,7 @@ func (r *Request) SetBody(body any) *Request {
 	r.Body = body
 	r.bodyReaderOffset = 0
 	r.bodyReaderOffsetErr = nil
+	r.bodyReaderOffsetSet = false
 	return r
 }
 

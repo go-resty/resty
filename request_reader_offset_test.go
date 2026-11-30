@@ -2,6 +2,7 @@ package resty
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -85,33 +86,46 @@ func TestRequestReaderOffsetQueryErrorDoesNotPreventFirstAttempt(t *testing.T) {
 }
 
 func TestRequestReaderOffsetIsResetWhenRetryHookReplacesBody(t *testing.T) {
-	var bodies []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Error(err)
-		}
-		bodies = append(bodies, string(body))
-		if len(bodies) == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-	reader := strings.NewReader("prefix-payload")
-	if _, err := reader.Seek(7, io.SeekStart); err != nil {
-		t.Fatal(err)
-	}
-	client := New().SetRetryCount(1).SetRetryWaitTime(time.Millisecond).
-		AddRetryConditions(RetryConditionStatus5XX).
-		AddRetryHooks(func(res *Response, _ error) { res.Request.SetBody(strings.NewReader("replacement")) })
-	defer client.Close()
-	_, err := client.R().SetBody(reader).Put(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(bodies, []string{"payload", "replacement"}) {
-		t.Fatalf("bodies = %#v", bodies)
+	for _, replacementOffset := range []int64{0, 5} {
+		t.Run(fmt.Sprint(replacementOffset), func(t *testing.T) {
+			var bodies []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				bodies = append(bodies, string(body))
+				if len(bodies) < 3 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+			reader := strings.NewReader("prefix-payload")
+			if _, err := reader.Seek(7, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+			client := New().SetRetryCount(2).SetRetryWaitTime(time.Millisecond).
+				AddRetryConditions(RetryConditionStatus5XX).
+				AddRetryHooks(func(res *Response, _ error) {
+					if res.Request.Attempt == 1 {
+						replacement := strings.NewReader("skip-replacement")
+						if _, err := replacement.Seek(replacementOffset, io.SeekStart); err != nil {
+							t.Fatal(err)
+						}
+						res.Request.SetBody(replacement)
+					}
+				})
+			t.Cleanup(func() { assertEqual(t, nil, client.Close()) })
+			_, err := client.R().SetBody(reader).Put(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "skip-replacement"[replacementOffset:]
+			if !reflect.DeepEqual(bodies, []string{"payload", want, want}) {
+				t.Fatalf("bodies = %#v", bodies)
+			}
+		})
 	}
 }
