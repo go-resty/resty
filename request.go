@@ -1573,8 +1573,10 @@ func (r *Request) Execute(method, url string) (res *Response, err error) {
 			}
 
 			// apply user-defined retry conditions if default one
-			// is still false
-			if !needsRetry && res != nil {
+			// is still false. RetryConditionFunc documents that res may be
+			// nil when no HTTP response was received, so the conditions must
+			// still run in that case.
+			if !needsRetry {
 				// run user-defined retry conditions
 				for _, retryCondition := range retryConditions {
 					if needsRetry = retryCondition(res, err); needsRetry {
