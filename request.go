@@ -824,7 +824,7 @@ func (r *Request) SetResponseDoNotParse(notParse bool) *Request {
 // SetResponseBodyLimit method sets a maximum body size limit in bytes on response,
 // avoid reading too much data to memory.
 //
-// Client will return [ErrResponseBodyTooLarge] if the body size
+// Client will return [ErrReadExceedsThresholdLimit] if the body size
 // in the uncompressed response is larger than the limit.
 // Body size limit will not be enforced in the following cases:
 //   - ResponseBodyLimit <= 0, which is the default behavior.
