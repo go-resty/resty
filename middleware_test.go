@@ -60,6 +60,17 @@ func Test_parseRequestURL(t *testing.T) {
 			expectedURL: "https://example.com/4/5%2F6",
 		},
 		{
+			name: "apply adjacent path parameters",
+			initRequest: func(r *Request) {
+				r.SetPathParams(map[string]string{
+					"name": "report",
+					"ext":  ".csv",
+				})
+				r.URL = "https://example.com/files/{name}{ext}"
+			},
+			expectedURL: "https://example.com/files/report.csv",
+		},
+		{
 			name: "apply request and client path parameters",
 			initClient: func(c *Client) {
 				c.SetPathParams(map[string]string{
