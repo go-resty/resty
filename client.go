@@ -2292,7 +2292,7 @@ func (c *Client) ResponseBodyLimit() int64 {
 // SetResponseBodyLimit method sets a maximum body size limit in bytes on responses
 // to avoid reading too much data into memory.
 //
-// Client will return [resty.ErrResponseBodyTooLarge] if the body size of the body
+// Client will return [ErrReadExceedsThresholdLimit] if the body size of the body
 // in the uncompressed response is larger than the limit.
 // Body size limit will not be enforced in the following cases:
 //   - ResponseBodyLimit <= 0, which is the default behavior.
