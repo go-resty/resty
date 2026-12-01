@@ -104,7 +104,7 @@ type (
 	// See methods [Client.AddRequestMiddleware], [Client.SetRequestMiddlewares].
 	//
 	// Resty provides some built-in request middlewares such as:
-	//   - [PrepareRequestMiddleware]: creates the [http.Request] instance using the Resty [Request] instance.
+	//   - [MiddlewareRequestCreate]: creates the [http.Request] instance using the Resty [Request] instance.
 	RequestMiddleware func(*Client, *Request) error
 
 	// ResponseMiddleware is a type of middleware that is called after a response
@@ -120,10 +120,10 @@ type (
 	// See methods [Client.AddResponseMiddleware], [Client.SetResponseMiddlewares].
 	//
 	// Resty provides some built-in response middlewares such as:
-	//   - [AutoParseResponseMiddleware]: automatically parses the response body into the provided
+	//   - [MiddlewareResponseAutoParse]: automatically parses the response body into the provided
 	//      struct in [Request.SetResult] or [Request.SetResultError] based on response status code.
-	//   - [SaveToFileResponseMiddleware]: saves the response body to a file when [Request.SetOutputFileName]
-	//      or [Request.SetSaveResponse] is used.
+	//   - [MiddlewareResponseSaveToFile]: saves the response body to a file when [Request.SetResponseSaveFileName]
+	//      or [Request.SetResponseSaveToFile] is used.
 	ResponseMiddleware func(*Client, *Response) error
 
 	// ErrorHook is a type used to handle request errors. It’s used as a type in the
@@ -816,7 +816,7 @@ func (c *Client) NewRequest() *Request {
 //	})
 //
 // Resty provides some built-in request middlewares such as:
-//   - [PrepareRequestMiddleware]: creates the [http.Request] instance using the Resty [Request] instance.
+//   - [MiddlewareRequestCreate]: creates the [http.Request] instance using the Resty [Request] instance.
 func (c *Client) AddRequestMiddleware(m RequestMiddleware) *Client {
 	c.lock.Lock()
 	defer c.lock.Unlock()
@@ -834,7 +834,7 @@ func (c *Client) AddRequestMiddleware(m RequestMiddleware) *Client {
 //	client.SetRequestMiddlewares(
 //		Custom1RequestMiddleware,
 //		Custom2RequestMiddleware,
-//		resty.PrepareRequestMiddleware, // after this, `Request.RawRequest` instance is available
+//		resty.MiddlewareRequestCreate, // after this, `Request.RawRequest` instance is available
 //		Custom3RequestMiddleware,
 //		Custom4RequestMiddleware,
 //	)
@@ -892,9 +892,9 @@ func (c *Client) AddResponseMiddleware(m ResponseMiddleware) *Client {
 //	client.SetResponseMiddlewares(
 //		Custom1ResponseMiddleware,
 //		Custom2ResponseMiddleware,
-//		resty.AutoParseResponseMiddleware, // before this, the body is not read except on the debug flow
+//		resty.MiddlewareResponseAutoParse, // before this, the body is not read except on the debug flow
 //		Custom3ResponseMiddleware,
-//		resty.SaveToFileResponseMiddleware, // See, Request.SetOutputFileName, Request.SetSaveResponse
+//		resty.MiddlewareResponseSaveToFile, // See, Request.SetResponseSaveFileName, Request.SetResponseSaveToFile
 //		Custom4ResponseMiddleware,
 //		Custom5ResponseMiddleware,
 //	)
