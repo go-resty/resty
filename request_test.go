@@ -1824,6 +1824,37 @@ func TestPathParamURLInput(t *testing.T) {
 	logResponse(t, resp)
 }
 
+func TestAdjacentPathParams(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.URL.EscapedPath())
+	}))
+	defer ts.Close()
+
+	client := dcnl().SetBaseURL(ts.URL).SetPathParam("file", "report draft")
+	defer client.Close()
+
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{"same segment", "/files/{file}{ext}", "/files/report%20draft.json"},
+		{"relative path", "{file}{ext}/{revision}", "/report%20draft.json/current"},
+		{"separate segments", "/files/{file}/{ext}", "/files/report%20draft/.json"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			response, err := client.R().
+				SetPathParam("ext", ".json").
+				SetPathParam("revision", "current").
+				Get(tt.path)
+			assertError(t, err)
+			assertEqual(t, http.StatusOK, response.StatusCode())
+			assertEqual(t, tt.want, response.String())
+		})
+	}
+}
+
 func TestRawPathParamURLInput(t *testing.T) {
 	ts := createGetServer(t)
 	defer ts.Close()
