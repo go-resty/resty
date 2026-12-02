@@ -91,7 +91,10 @@ var (
 		if err != nil {
 			return err
 		}
-		_, err = w.Write(jsonData)
+		n, err := w.Write(jsonData)
+		if err == nil && n < len(jsonData) {
+			err = io.ErrShortWrite
+		}
 		return err
 	}
 
@@ -120,7 +123,10 @@ var (
 		if err != nil {
 			return err
 		}
-		_, err = w.Write(xmlData)
+		n, err := w.Write(xmlData)
+		if err == nil && n < len(xmlData) {
+			err = io.ErrShortWrite
+		}
 		return err
 	}
 
