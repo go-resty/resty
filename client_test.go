@@ -2096,3 +2096,41 @@ func TestHTTPTransportOfBoundsWrapperChain(t *testing.T) {
 	_, err = httpTransportOf(nil)
 	assertErrorIs(t, ErrNotHttpTransportType, err)
 }
+
+func TestFileSaveResponseBodyLimit(t *testing.T) {
+	srv := createTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `"hello"`)
+	})
+	defer srv.Close()
+
+	t.Run("limit inherited from client", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "response.json")
+		c := dcnl().SetResponseBodyLimit(4)
+		_, err := c.R().SetResponseSaveFileName(file).Get(srv.URL)
+		assertErrorIs(t, ErrReadExceedsThresholdLimit, err)
+		content, err := os.ReadFile(file)
+		assertNil(t, err)
+		assertEqual(t, "\"hel", string(content))
+	})
+
+	t.Run("request overrides limit", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "response.json")
+		c := dcnl().SetResponseBodyLimit(4)
+		_, err := c.R().SetResponseBodyLimit(7).SetResponseSaveFileName(file).Get(srv.URL)
+		assertNil(t, err)
+		content, err := os.ReadFile(file)
+		assertNil(t, err)
+		assertEqual(t, `"hello"`, string(content))
+	})
+
+	t.Run("unparsed response reports the error on read", func(t *testing.T) {
+		c := dcnl().SetResponseBodyLimit(4)
+		resp, err := c.R().SetResponseDoNotParse(true).Get(srv.URL)
+		assertNil(t, err)
+		defer resp.Body.Close()
+		content, err := io.ReadAll(resp.Body)
+		assertErrorIs(t, ErrReadExceedsThresholdLimit, err)
+		assertEqual(t, "\"hel", string(content))
+	})
+}

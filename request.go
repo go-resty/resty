@@ -826,10 +826,12 @@ func (r *Request) SetResponseDoNotParse(notParse bool) *Request {
 //
 // Client will return [ErrResponseBodyTooLarge] if the body size
 // in the uncompressed response is larger than the limit.
-// Body size limit will not be enforced in the following cases:
-//   - ResponseBodyLimit <= 0, which is the default behavior.
-//   - [Request.SetResponseSaveFileName] is called to save response data to the file.
-//   - "DoNotParseResponse" is set for client or request.
+// A nonpositive limit (the default) disables it. The limit also applies when
+// saving the response to a file. If the limit is exceeded while writing the
+// file, the download can leave a partial file.
+//
+// With response parsing disabled, the limit is enforced when the caller
+// reads [Response.Body], not when the request returns.
 //
 // It overrides the value set at the client instance level, see [Client.SetResponseBodyLimit]
 func (r *Request) SetResponseBodyLimit(v int64) *Request {
