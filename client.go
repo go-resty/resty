@@ -1576,43 +1576,50 @@ func (c *Client) SetHedging(h Hedger) *Client {
 	c.lock.Lock()
 	defer c.lock.Unlock()
 
-	// if nil is passed, we disable hedging
-	// by reverting the transport instance
-	if h == nil {
-		if ht, ok := c.httpClient.Transport.(Hedger); ok {
-			c.httpClient.Transport = ht.Transport()
-			c.hedging = nil
-		}
-		return c
-	}
-
-	// enable hedging if its not already enabled
-
-	currentTransport := c.httpClient.Transport
-	if currentTransport == nil {
-		currentTransport = createTransport(nil, nil)
-	}
-
-	// If current transport is already a Hedger instance, unwrap it
-	// to avoid double-wrapping (e.g., when SetHedging is called multiple times)
-	if hedging, ok := currentTransport.(Hedger); ok {
-		currentTransport = hedging.Transport()
-	}
-
 	// Disable retry by default when hedging is enabled.
 	// Users can re-enable retry if they want it as a fallback mechanism.
-	if c.retryCount > 0 {
+	if h != nil && c.retryCount > 0 {
 		c.log.Warnf("Disabling retry (count: %d) as hedging is now enabled."+
 			" You can re-enable retry with SetRetryCount() if you really want it as a fallback."+
 			" otherwise, hedging and retry requests can overwhelm the server.", c.retryCount)
 		c.retryCount = 0
 	}
 
-	h.SetTransport(currentTransport)
-	c.httpClient.Transport = h
+	transport, replaced := replaceHedger(c.httpClient.Transport, h)
+	if replaced {
+		c.httpClient.Transport = transport
+	} else if h != nil {
+		if transport == nil {
+			transport = createTransport(nil, nil)
+		}
+		h.SetTransport(transport)
+		c.httpClient.Transport = h
+	}
 	c.hedging = h
 
 	return c
+}
+
+// replaceHedger keeps the position of the existing hedger in the transport
+// chain. A nil replacement removes it.
+func replaceHedger(transport http.RoundTripper, replacement Hedger) (http.RoundTripper, bool) {
+	switch current := transport.(type) {
+	case Hedger:
+		inner := current.Transport()
+		if replacement == nil {
+			return inner, true
+		}
+		replacement.SetTransport(inner)
+		return replacement, true
+	case *digestTransport:
+		inner, replaced := replaceHedger(current.transport, replacement)
+		if replaced {
+			digest := *current
+			digest.transport = inner
+			return &digest, true
+		}
+	}
+	return transport, false
 }
 
 // TLSClientConfig method returns the [tls.Config] from the underlying transport,

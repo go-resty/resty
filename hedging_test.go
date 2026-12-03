@@ -482,6 +482,79 @@ func TestHedgingWrapWithDisabledHedging(t *testing.T) {
 	assertFalse(t, ok, "transport should not be hedging transport")
 }
 
+type recordingHedger struct {
+	*Hedging
+	calls int
+}
+
+func (h *recordingHedger) RoundTrip(req *http.Request) (*http.Response, error) {
+	h.calls++
+	return h.Hedging.RoundTrip(req)
+}
+
+func TestHedgingWithDigestAuth(t *testing.T) {
+	server := createTestServer(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Digest ") {
+			w.Header().Set("WWW-Authenticate", `Digest realm="test", nonce="abc", qop="auth"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	defer server.Close()
+
+	for _, order := range []struct {
+		name        string
+		digestFirst bool
+		callsPerGet int
+	}{
+		{name: "digest installed first", digestFirst: true, callsPerGet: 1},
+		{name: "hedging installed first", callsPerGet: 2},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			for _, operation := range []string{"disable", "replace"} {
+				t.Run(operation, func(t *testing.T) {
+					c := dcnl()
+					defer c.Close()
+					original := &recordingHedger{Hedging: NewHedging().SetMaxRequest(1)}
+					if order.digestFirst {
+						c.SetDigestAuth("user", "pass").SetHedging(original)
+					} else {
+						c.SetHedging(original).SetDigestAuth("user", "pass")
+					}
+
+					checkRequest := func() {
+						t.Helper()
+						res, err := c.R().Get(server.URL)
+						if err != nil {
+							t.Fatal(err)
+						}
+						assertEqual(t, http.StatusOK, res.StatusCode())
+					}
+					checkRequest()
+					assertEqual(t, order.callsPerGet, original.calls, "initial calls through hedger")
+
+					var replacement Hedger
+					var next *recordingHedger
+					if operation == "replace" {
+						next = &recordingHedger{Hedging: NewHedging().SetMaxRequest(1)}
+						replacement = next
+					}
+					c.SetHedging(replacement)
+					checkRequest()
+					if got := c.Hedging(); got != replacement {
+						t.Errorf("Hedging() = %v, want %v", got, replacement)
+					}
+					assertEqual(t, order.callsPerGet, original.calls, "old hedger should receive no more requests")
+					if next != nil {
+						assertEqual(t, order.callsPerGet, next.calls, "replacement keeps its position relative to digest auth")
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestHedgingRateDelayBetweenRequests(t *testing.T) {
 	requestTimes := make([]time.Time, 0, 3)
 	var mu sync.Mutex
