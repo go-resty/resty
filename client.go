@@ -242,6 +242,7 @@ type Client struct {
 	isRetryAllowNonIdempotent  bool
 	headerAuthorizationKey     string
 	responseBodyLimit          int64
+	responseSaveFileLimit      int64
 	resBodyUnlimitedReads      bool
 	jsonEscapeHTML             bool
 	closeConnection            bool
@@ -767,6 +768,7 @@ func (c *Client) R() *Request {
 		IsResponseDoNotParse:         c.isResponseDoNotParse,
 		DebugBodyLimit:               c.debugBodyLimit,
 		ResponseBodyLimit:            c.responseBodyLimit,
+		ResponseSaveFileLimit:        c.responseSaveFileLimit,
 		IsResponseBodyUnlimitedReads: c.resBodyUnlimitedReads,
 		IsMethodGetAllowPayload:      c.isMethodGetAllowPayload,
 		IsMethodDeleteAllowPayload:   c.isMethodDeleteAllowPayload,
@@ -1984,6 +1986,24 @@ func (c *Client) SetResponseSaveDirectory(dirPath string) *Client {
 	return c
 }
 
+// ResponseSaveFileLimit returns the client limit in bytes for saved responses.
+func (c *Client) ResponseSaveFileLimit() int64 {
+	c.lock.RLock()
+	defer c.lock.RUnlock()
+	return c.responseSaveFileLimit
+}
+
+// SetResponseSaveFileLimit limits the decoded bytes saved to a file.
+// A positive value takes precedence over [Client.SetResponseBodyLimit] for
+// file saves. The default (zero) leaves the existing save behavior unchanged.
+// A request can override the limit with [Request.SetResponseSaveFileLimit].
+func (c *Client) SetResponseSaveFileLimit(limit int64) *Client {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	c.responseSaveFileLimit = limit
+	return c
+}
+
 // IsResponseSaveToFile method returns true if saving responses to file is enabled; otherwise false.
 func (c *Client) IsResponseSaveToFile() bool {
 	c.lock.RLock()
@@ -2595,7 +2615,7 @@ func (c *Client) execute(req *Request) (*Response, error) {
 
 		response.wrapLimitReadCloser()
 
-		if !req.IsResponseDoNotParse {
+		if !req.IsResponseDoNotParse && !req.isLimitedFileSave() {
 			if req.IsResponseBodyUnlimitedReads || req.IsDebug {
 				response.wrapCopyReadCloser()
 

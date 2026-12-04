@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -665,7 +666,7 @@ func handleRequestBody(c *Client, r *Request) error {
 // is used, the body is automatically unmarshalled into the provided object.
 func MiddlewareResponseAutoParse(c *Client, res *Response) (err error) {
 	if (res.CascadeError != nil && (res.Request.isMultiPart && res.StatusCode() == 0)) ||
-		res.Request.IsResponseDoNotParse {
+		res.Request.IsResponseDoNotParse || res.Request.isLimitedFileSave() {
 		return // move on
 	}
 
@@ -835,6 +836,10 @@ func MiddlewareResponseSaveToFile(c *Client, res *Response) error {
 		return fmt.Errorf("resty: invalid save file path outside response save directory")
 	}
 
+	if limit := res.Request.ResponseSaveFileLimit; limit > 0 {
+		return saveLimitedResponse(res, file, limit)
+	}
+
 	if err := createDirectory(filepath.Dir(file)); err != nil {
 		return err
 	}
@@ -853,4 +858,34 @@ func MiddlewareResponseSaveToFile(c *Client, res *Response) error {
 	res.size, err = ioCopy(outFile, res.Body)
 
 	return err
+}
+
+// Stage a limited save beside its destination so an incomplete response never
+// truncates an existing file.
+func saveLimitedResponse(res *Response, file string, limit int64) error {
+	defer closeq(res.Body)
+	dir := filepath.Dir(file)
+	if err := createDirectory(dir); err != nil {
+		return err
+	}
+
+	out, err := os.CreateTemp(dir, ".resty-download-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(out.Name()) }()
+
+	var reader io.Reader = res.Body
+	if lr, ok := reader.(*limitReadCloser); !ok || lr.l != limit {
+		reader = &limitReadCloser{r: reader, l: limit, f: func(int64) {}}
+	}
+	res.size, err = ioCopy(out, reader)
+	closeErr := out.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(out.Name(), file)
 }

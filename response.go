@@ -284,9 +284,13 @@ func (r *Response) readAll() (err error) {
 }
 
 func (r *Response) wrapLimitReadCloser() {
+	limit := r.Request.ResponseBodyLimit
+	if r.Request.isLimitedFileSave() {
+		limit = r.Request.ResponseSaveFileLimit
+	}
 	r.Body = &limitReadCloser{
 		r: r.Body,
-		l: r.Request.ResponseBodyLimit,
+		l: limit,
 		f: func(s int64) {
 			r.size = s
 		},

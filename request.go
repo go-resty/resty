@@ -61,6 +61,7 @@ type Request struct {
 	ResponseForceContentType     string
 	DebugBodyLimit               int
 	ResponseBodyLimit            int64
+	ResponseSaveFileLimit        int64
 	IsResponseBodyUnlimitedReads bool
 	IsTrace                      bool
 	IsMethodGetAllowPayload      bool
@@ -781,6 +782,21 @@ func (r *Request) SetResponseSaveFileName(file string) *Request {
 	r.ResponseSaveFileName = file
 	r.SetResponseSaveToFile(true)
 	return r
+}
+
+// SetResponseSaveFileLimit limits the decoded bytes saved to a file for this
+// request. A positive value takes precedence over [Request.SetResponseBodyLimit]
+// when saving to a file. A nonpositive value disables this file-specific limit.
+// A limited save streams the response to a temporary file instead of parsing
+// or buffering it. It replaces the destination only after the download succeeds.
+// Exceeding the limit returns [ErrReadExceedsThresholdLimit].
+func (r *Request) SetResponseSaveFileLimit(limit int64) *Request {
+	r.ResponseSaveFileLimit = limit
+	return r
+}
+
+func (r *Request) isLimitedFileSave() bool {
+	return r.IsResponseSaveToFile && r.ResponseSaveFileLimit > 0
 }
 
 // SetResponseSaveToFile method used to enable the save response option for the current requests
