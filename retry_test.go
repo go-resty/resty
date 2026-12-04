@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -1675,28 +1674,26 @@ func TestTraceInfoDisableOnSetTraceFalse(t *testing.T) {
 
 func TestTraceInfoRetryOnTransportError(t *testing.T) {
 	var count int32
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	assertNil(t, err)
-	defer ln.Close()
-
-	go func() {
-		for {
-			conn, acceptErr := ln.Accept()
-			if acceptErr != nil {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&count, 1) == 1 {
+			// Hijack and close the connection after reading the request to simulate a transport error deterministically
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("webserver doesn't support hijacking")
 				return
 			}
-			att := atomic.AddInt32(&count, 1)
-			if att == 1 {
-				// Close connection immediately to simulate network transport error
-				_ = conn.Close()
-				continue
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Errorf("hijack failed: %v", err)
+				return
 			}
-			// HTTP 200 response
-			res := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK"
-			_, _ = conn.Write([]byte(res))
 			_ = conn.Close()
+			return
 		}
-	}()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer ts.Close()
 
 	var attempts []TraceInfo
 	c := dcnl().
@@ -1711,7 +1708,7 @@ func TestTraceInfoRetryOnTransportError(t *testing.T) {
 			attempts = append(attempts, r.Request.TraceInfo())
 		})
 
-	resp, err := c.R().Get(fmt.Sprintf("http://%s", ln.Addr().String()))
+	resp, err := c.R().Get(ts.URL)
 	assertNil(t, err)
 	assertNotNil(t, resp)
 	assertEqual(t, 2, resp.Request.Attempt)
