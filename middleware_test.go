@@ -7,6 +7,8 @@ package resty
 
 import (
 	"bytes"
+	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -1871,5 +1873,132 @@ func TestMultipartStreamedReaderContentLengthFallback(t *testing.T) {
 				assertEqual(t, int64(-1), receivedContentLength)
 			}
 		})
+	}
+}
+
+func TestResponseSaveFileLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, encoding         string
+		override, bodyLimit          int64
+		flush, debug, existing, over bool
+	}{
+		{name: "empty"},
+		{name: "at limit", body: "12345", existing: true},
+		{name: "chunked exceeds", body: "123456", flush: true, over: true},
+		{name: "decoded gzip exceeds", body: "123456", encoding: "gzip", existing: true, over: true},
+		{name: "decoded gzip fits with debug", body: "12345", encoding: "gzip", debug: true},
+		{name: "request raises limit", body: "123456", override: 6, bodyLimit: 2},
+		{name: "request lowers limit", body: "12345", override: 4, over: true},
+		{name: "request disables limit", body: "123456", override: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("Content-Type", "text/plain")
+				if tc.encoding == "gzip" {
+					w.Header().Set("Content-Encoding", "gzip")
+					gz := gzip.NewWriter(w)
+					_, _ = io.WriteString(gz, tc.body)
+					_ = gz.Close()
+					return
+				}
+				if tc.flush {
+					w.(http.Flusher).Flush()
+				}
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer ts.Close()
+			dir := t.TempDir()
+			file := filepath.Join(dir, "reply.txt")
+			if tc.existing {
+				if err := os.WriteFile(file, []byte("previous"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := New().SetResponseSaveFileLimit(5).SetResponseBodyLimit(tc.bodyLimit).SetDebug(tc.debug)
+			defer c.Close()
+			req := c.R().SetResponseSaveFileName(file)
+			if tc.override != 0 {
+				req.SetResponseSaveFileLimit(tc.override)
+			}
+			res, err := req.Get(ts.URL)
+			if tc.over {
+				if !errors.Is(err, ErrReadExceedsThresholdLimit) {
+					t.Fatalf("expected limit error, got %v", err)
+				}
+				limit := int64(5)
+				if tc.override > 0 {
+					limit = tc.override
+				}
+				if res.Size() > limit {
+					t.Fatalf("size %d exceeds limit %d", res.Size(), limit)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(file)
+			switch {
+			case tc.over && !tc.existing:
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("partial file published: %q, %v", got, err)
+				}
+			case tc.over:
+				if err != nil || string(got) != "previous" {
+					t.Fatalf("destination changed: %q, %v", got, err)
+				}
+			default:
+				if err != nil || string(got) != tc.body {
+					t.Fatalf("download = %q, %v; want %q", got, err, tc.body)
+				}
+			}
+			temps, err := filepath.Glob(filepath.Join(dir, ".resty-download-*"))
+			if err != nil || len(temps) != 0 {
+				t.Fatalf("temporary files: %v, %v", temps, err)
+			}
+		})
+	}
+}
+
+func TestLimitedResponseSaveCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "prefix")
+		w.(http.Flusher).Flush()
+		close(started)
+		<-r.Context().Done()
+	}))
+	defer ts.Close()
+	c := New().SetResponseSaveFileLimit(32)
+	defer c.Close()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "reply.txt")
+	if err := os.WriteFile(file, []byte("previous"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := c.R().SetContext(ctx).SetResponseSaveFileName(file).Get(ts.URL); done <- err }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("response did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected canceled error, got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled download did not return")
+	}
+	got, err := os.ReadFile(file)
+	if err != nil || string(got) != "previous" {
+		t.Fatalf("destination changed: %q, %v", got, err)
+	}
+	temps, err := filepath.Glob(filepath.Join(dir, ".resty-download-*"))
+	if err != nil || len(temps) != 0 {
+		t.Fatalf("temporary files: %v, %v", temps, err)
 	}
 }
