@@ -16,6 +16,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"reflect"
 	"strconv"
 	"strings"
@@ -1415,4 +1416,333 @@ func testStaticTime(t *testing.T) {
 	t.Cleanup(func() {
 		timeNow = time.Now
 	})
+}
+
+func TestTraceInfoRetryCalculation(t *testing.T) {
+	ts := createGetServer(t)
+	defer ts.Close()
+
+	var attempts []TraceInfo
+	var firstAttemptTrace *clientTrace
+	c := dcnl().
+		SetTrace(true).
+		SetRetryCount(2).
+		SetRetryWaitTime(50 * time.Millisecond).
+		SetRetryMaxWaitTime(50 * time.Millisecond).
+		AddRetryConditions(func(r *Response, err error) bool {
+			return r.StatusCode() == http.StatusTooManyRequests
+		}).
+		AddRetryHooks(func(r *Response, err error) {
+			ti := r.Request.TraceInfo()
+			attempts = append(attempts, ti)
+			if firstAttemptTrace == nil {
+				firstAttemptTrace = r.Request.trace
+			}
+		})
+
+	resp, err := c.R().Get(ts.URL + "/set-retry-error-recover")
+	assertNil(t, err)
+	assertNotNil(t, resp)
+
+	assertEqual(t, 1, len(attempts))
+	assertEqual(t, 1, attempts[0].RequestAttempt)
+	assertTrue(t, attempts[0].TotalTime > 0)
+	assertTrue(t, attempts[0].TotalTime < 50*time.Millisecond)
+
+	finalTrace := resp.Request.TraceInfo()
+	assertEqual(t, 2, finalTrace.RequestAttempt)
+	assertTrue(t, finalTrace.TotalTime > 0)
+	assertTrue(t, finalTrace.TotalTime < 50*time.Millisecond)
+	assertTrue(t, finalTrace.TotalTime == resp.Duration())
+
+	// Ensure attempt 1 trace was not overwritten or mutated by attempt 2
+	firstAttemptTrace.lock.RLock()
+	defer firstAttemptTrace.lock.RUnlock()
+	assertFalse(t, firstAttemptTrace.gotConn.After(firstAttemptTrace.endTime), "attempt 1 gotConn must not be after endTime")
+}
+
+func TestTraceInfoMultiRetryWithBackoff(t *testing.T) {
+	var count int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		att := atomic.AddInt32(&count, 1)
+		if att < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("busy"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer ts.Close()
+
+	retryWaitTime := 50 * time.Millisecond
+	var attempts []TraceInfo
+	var attemptTraces []*clientTrace
+
+	c := dcnl().
+		SetTrace(true).
+		SetRetryCount(3).
+		SetRetryWaitTime(retryWaitTime).
+		SetRetryMaxWaitTime(retryWaitTime).
+		AddRetryConditions(func(r *Response, err error) bool {
+			return r != nil && r.StatusCode() == http.StatusServiceUnavailable
+		}).
+		AddRetryHooks(func(r *Response, err error) {
+			attempts = append(attempts, r.Request.TraceInfo())
+			attemptTraces = append(attemptTraces, r.Request.trace)
+		})
+
+	start := time.Now()
+	resp, err := c.R().Get(ts.URL)
+	elapsed := time.Since(start)
+
+	assertNil(t, err)
+	assertNotNil(t, resp)
+	assertEqual(t, http.StatusOK, resp.StatusCode())
+	assertEqual(t, 3, resp.Request.Attempt)
+	assertTrue(t, elapsed >= 2*retryWaitTime)
+
+	assertEqual(t, 2, len(attempts))
+	for i, att := range attempts {
+		assertEqual(t, i+1, att.RequestAttempt)
+		assertTrue(t, att.TotalTime > 0)
+		assertTrue(t, att.TotalTime < retryWaitTime, "per-attempt TotalTime must not include retry backoff wait")
+	}
+
+	finalTrace := resp.Request.TraceInfo()
+	assertEqual(t, 3, finalTrace.RequestAttempt)
+	assertTrue(t, finalTrace.TotalTime > 0)
+	assertTrue(t, finalTrace.TotalTime < retryWaitTime, "final TotalTime must describe final attempt, not retry backoff")
+	assertTrue(t, finalTrace.TotalTime == resp.Duration())
+
+	// Verify earlier attempt traces were not corrupted by later attempts
+	for i, tr := range attemptTraces {
+		tr.lock.RLock()
+		if !tr.gotConn.IsZero() && !tr.endTime.IsZero() {
+			assertFalse(t, tr.gotConn.After(tr.endTime), fmt.Sprintf("attempt %d gotConn occurred after endTime", i+1))
+		}
+		tr.lock.RUnlock()
+	}
+}
+
+func TestTraceInfoRetryHookSetContext(t *testing.T) {
+	type attemptKey struct{}
+	type callerKey struct{}
+
+	var count int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		att := atomic.AddInt32(&count, 1)
+		if att == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("busy"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer ts.Close()
+
+	var callerGotConnCount int32
+	callerCtx := context.WithValue(context.Background(), callerKey{}, "keep")
+	callerCtx = httptrace.WithClientTrace(callerCtx, &httptrace.ClientTrace{
+		GotConn: func(_ httptrace.GotConnInfo) {
+			atomic.AddInt32(&callerGotConnCount, 1)
+		},
+	})
+
+	retryWaitTime := 30 * time.Millisecond
+	var firstAttemptTrace *clientTrace
+	var firstGotConn time.Time
+	var firstEndTime time.Time
+	var firstTraceInfo TraceInfo
+
+	c := dcnl().
+		SetTrace(true).
+		SetRetryCount(2).
+		SetRetryWaitTime(retryWaitTime).
+		SetRetryMaxWaitTime(retryWaitTime).
+		AddRetryConditions(func(r *Response, err error) bool {
+			return r != nil && r.StatusCode() == http.StatusServiceUnavailable
+		}).
+		AddRetryHooks(func(r *Response, err error) {
+			firstAttemptTrace = r.Request.trace
+			firstAttemptTrace.lock.RLock()
+			firstGotConn = firstAttemptTrace.gotConn
+			firstEndTime = firstAttemptTrace.endTime
+			firstAttemptTrace.lock.RUnlock()
+			firstTraceInfo = r.Request.TraceInfo()
+
+			r.Request.SetContext(context.WithValue(r.Request.Context(), attemptKey{}, 2))
+		})
+
+	resp, err := c.R().SetContext(callerCtx).Get(ts.URL)
+	assertNil(t, err)
+	assertNotNil(t, resp)
+	assertEqual(t, http.StatusOK, resp.StatusCode())
+	assertEqual(t, 2, resp.Request.Attempt)
+
+	// Verify caller context value, retry hook WithValue, and caller-provided trace all reached attempt 2
+	assertEqual(t, "keep", resp.Request.RawRequest.Context().Value(callerKey{}))
+	assertEqual(t, 2, resp.Request.RawRequest.Context().Value(attemptKey{}))
+	assertEqual(t, int32(2), atomic.LoadInt32(&callerGotConnCount))
+
+	// Verify attempt 1 trace was not mutated by attempt 2
+	assertNotNil(t, firstAttemptTrace)
+	firstAttemptTrace.lock.RLock()
+	assertTrue(t, firstAttemptTrace.gotConn.Equal(firstGotConn), "attempt 1 gotConn must not be mutated by attempt 2")
+	assertTrue(t, firstAttemptTrace.endTime.Equal(firstEndTime), "attempt 1 endTime must not be mutated by attempt 2")
+	assertFalse(t, firstAttemptTrace.gotConn.After(firstAttemptTrace.endTime), "attempt 1 gotConn must not be after endTime")
+	firstAttemptTrace.lock.RUnlock()
+
+	assertEqual(t, 1, firstTraceInfo.RequestAttempt)
+	assertTrue(t, firstTraceInfo.TotalTime > 0 && firstTraceInfo.TotalTime < retryWaitTime)
+
+	finalTrace := resp.Request.TraceInfo()
+	assertEqual(t, 2, finalTrace.RequestAttempt)
+	assertTrue(t, finalTrace.TotalTime > 0 && finalTrace.TotalTime < retryWaitTime)
+}
+
+func TestTraceInfoTCPConnTimeFallbacks(t *testing.T) {
+	base := time.Now()
+
+	// Fallback to dnsStart when dnsDone is zero
+	r1 := dcnl().R()
+	r1.StartTime = base
+	r1.trace = &clientTrace{
+		dnsStart:    base.Add(5 * time.Millisecond),
+		connectDone: base.Add(20 * time.Millisecond),
+	}
+	assertEqual(t, 15*time.Millisecond, r1.TraceInfo().TCPConnTime)
+
+	// Fallback to requestStartTime when both dnsDone and dnsStart are zero
+	r2 := dcnl().R()
+	r2.StartTime = base
+	r2.trace = &clientTrace{
+		connectDone: base.Add(12 * time.Millisecond),
+	}
+	assertEqual(t, 12*time.Millisecond, r2.TraceInfo().TCPConnTime)
+}
+
+func TestTraceInfoDisableOnSetTraceFalse(t *testing.T) {
+	type attemptKey struct{}
+
+	var count int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		att := atomic.AddInt32(&count, 1)
+		if att == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	var firstAttemptTrace *clientTrace
+	var firstGotConn time.Time
+	var firstEndTime time.Time
+
+	c := dcnl().
+		SetTrace(true).
+		SetRetryCount(1).
+		SetRetryWaitTime(10 * time.Millisecond).
+		SetRetryMaxWaitTime(10 * time.Millisecond).
+		AddRetryConditions(func(r *Response, err error) bool {
+			return r != nil && r.StatusCode() == http.StatusServiceUnavailable
+		}).
+		AddRetryHooks(func(r *Response, err error) {
+			firstAttemptTrace = r.Request.trace
+			firstAttemptTrace.lock.RLock()
+			firstGotConn = firstAttemptTrace.gotConn
+			firstEndTime = firstAttemptTrace.endTime
+			firstAttemptTrace.lock.RUnlock()
+
+			r.Request.SetTrace(false)
+			r.Request.SetContext(context.WithValue(r.Request.Context(), attemptKey{}, 2))
+		})
+
+	resp, err := c.R().Get(ts.URL)
+	assertNil(t, err)
+	assertNotNil(t, resp)
+	assertEqual(t, http.StatusOK, resp.StatusCode())
+	assertEqual(t, 2, resp.Request.RawRequest.Context().Value(attemptKey{}))
+
+	firstAttemptTrace.lock.RLock()
+	assertTrue(t, firstAttemptTrace.gotConn.Equal(firstGotConn))
+	assertTrue(t, firstAttemptTrace.endTime.Equal(firstEndTime))
+	firstAttemptTrace.lock.RUnlock()
+}
+
+func TestTraceInfoRetryOnTransportError(t *testing.T) {
+	var count int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&count, 1) == 1 {
+			// Hijack and close the connection after reading the request to simulate a transport error deterministically
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("webserver doesn't support hijacking")
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Errorf("hijack failed: %v", err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer ts.Close()
+
+	var attempts []TraceInfo
+	c := dcnl().
+		SetTrace(true).
+		SetRetryCount(2).
+		SetRetryWaitTime(20 * time.Millisecond).
+		SetRetryMaxWaitTime(20 * time.Millisecond).
+		AddRetryConditions(func(r *Response, err error) bool {
+			return err != nil
+		}).
+		AddRetryHooks(func(r *Response, err error) {
+			attempts = append(attempts, r.Request.TraceInfo())
+		})
+
+	resp, err := c.R().Get(ts.URL)
+	assertNil(t, err)
+	assertNotNil(t, resp)
+	assertEqual(t, 2, resp.Request.Attempt)
+
+	assertEqual(t, 1, len(attempts))
+	assertEqual(t, 1, attempts[0].RequestAttempt)
+
+	finalTrace := resp.Request.TraceInfo()
+	assertEqual(t, 2, finalTrace.RequestAttempt)
+	assertTrue(t, finalTrace.TotalTime > 0)
+	assertTrue(t, finalTrace.TotalTime == resp.Duration())
+}
+
+func TestTraceInfoWithoutEnableTraceOnRetry(t *testing.T) {
+	ts := createGetServer(t)
+	defer ts.Close()
+
+	c := dcnl().
+		SetRetryCount(2).
+		SetRetryWaitTime(20 * time.Millisecond).
+		SetRetryMaxWaitTime(20 * time.Millisecond).
+		AddRetryConditions(func(r *Response, err error) bool {
+			return r.StatusCode() == http.StatusTooManyRequests
+		})
+
+	resp, err := c.R().Get(ts.URL + "/set-retry-error-recover")
+	assertNil(t, err)
+	assertNotNil(t, resp)
+
+	tr := resp.Request.TraceInfo()
+	assertEqual(t, time.Duration(0), tr.TotalTime)
+	assertEqual(t, time.Duration(0), tr.DNSLookup)
+	assertEqual(t, time.Duration(0), tr.ConnTime)
+	assertEqual(t, time.Duration(0), tr.ServerTime)
+	assertEqual(t, time.Duration(0), tr.ResponseTime)
+	assertTrue(t, resp.Duration() > 0)
 }
