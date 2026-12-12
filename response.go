@@ -193,6 +193,7 @@ func (r *Response) IsStatusFailure() bool {
 }
 
 // RedirectHistory method returns redirect history entries with URL and status code.
+// A URL is empty if the transport did not provide one.
 func (r *Response) RedirectHistory() []*RedirectInfo {
 	if r.RawResponse == nil {
 		return nil
@@ -201,11 +202,15 @@ func (r *Response) RedirectHistory() []*RedirectInfo {
 	redirects := make([]*RedirectInfo, 0)
 	res := r.RawResponse
 	for res != nil {
+		hop := &RedirectInfo{StatusCode: res.StatusCode}
+		redirects = append(redirects, hop)
 		req := res.Request
-		redirects = append(redirects, &RedirectInfo{
-			StatusCode: res.StatusCode,
-			URL:        req.URL.String(),
-		})
+		if req == nil {
+			break
+		}
+		if req.URL != nil {
+			hop.URL = req.URL.String()
+		}
 		res = req.Response
 	}
 
