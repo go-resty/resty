@@ -378,8 +378,8 @@ func TestSRVWeightedRoundRobin(t *testing.T) {
 		srv.lookupSRV = func() ([]*net.SRV, error) {
 			return []*net.SRV{
 				{Target: "service1.example.com.", Port: 443, Priority: 10, Weight: 50},
-				{Target: "service2.example.com.", Port: 443, Priority: 20, Weight: 30},
-				{Target: "service3.example.com.", Port: 443, Priority: 20, Weight: 20},
+				{Target: "service2.example.com.", Port: 443, Priority: 10, Weight: 30},
+				{Target: "service3.example.com.", Port: 443, Priority: 10, Weight: 20},
 			}, nil
 		}
 		err = srv.Refresh()
@@ -418,7 +418,7 @@ func TestSRVWeightedRoundRobin(t *testing.T) {
 		srv.lookupSRV = func() ([]*net.SRV, error) {
 			return []*net.SRV{
 				{Target: "service1.example.com.", Port: 443, Priority: 10, Weight: 50},
-				{Target: "service2.example.com.", Port: 443, Priority: 20, Weight: 50},
+				{Target: "service2.example.com.", Port: 443, Priority: 10, Weight: 50},
 			}, nil
 		}
 		err = srv.Refresh()
@@ -457,8 +457,8 @@ func TestSRVWeightedRoundRobin(t *testing.T) {
 		srv.lookupSRV = func() ([]*net.SRV, error) {
 			return []*net.SRV{
 				{Target: "service1.example.com.", Port: 443, Priority: 10, Weight: 60},
-				{Target: "service2.example.com.", Port: 443, Priority: 20, Weight: 20},
-				{Target: "service3.example.com.", Port: 443, Priority: 20, Weight: 20},
+				{Target: "service2.example.com.", Port: 443, Priority: 10, Weight: 20},
+				{Target: "service3.example.com.", Port: 443, Priority: 10, Weight: 20},
 			}, nil
 		}
 		err = srv.Refresh()
@@ -998,6 +998,42 @@ func TestSRVWeightedRoundRobinResolvedAtConstruction(t *testing.T) {
 	assertEqual(t, "https://service1.example.com:8443", baseURL)
 
 	assertNil(t, srv.Close())
+}
+
+// RFC 2782: a client MUST use the targets with the lowest-numbered priority it
+// can reach, and fall back to higher numbers only when those are unusable.
+func TestSRVWeightedRoundRobinPriority(t *testing.T) {
+	srv, err := newSRVWeightedRoundRobin("_sample-server", "tcp", "example.com", "https",
+		func() ([]*net.SRV, error) {
+			return []*net.SRV{
+				{Target: "primary1.example.com.", Port: 443, Priority: 10, Weight: 50},
+				{Target: "primary2.example.com.", Port: 443, Priority: 10, Weight: 50},
+				{Target: "backup.example.com.", Port: 443, Priority: 20, Weight: 100},
+			}, nil
+		})
+	assertNil(t, err)
+	defer srv.Close()
+
+	ctx := context.Background()
+	for i := 0; i < 10; i++ {
+		baseURL, err := srv.NextWithContext(ctx)
+		assertNil(t, err)
+		if baseURL == "https://backup.example.com:443" {
+			t.Fatalf("request %d went to the backup target while primaries are active", i)
+		}
+	}
+
+	// Take both primaries out; traffic moves to the backup target.
+	for _, baseURL := range []string{"https://primary1.example.com:443", "https://primary2.example.com:443"} {
+		for i := 0; i < 5; i++ {
+			srv.Feedback(&RequestFeedback{BaseURL: baseURL, Success: false, Attempt: 1})
+		}
+	}
+	for i := 0; i < 3; i++ {
+		baseURL, err := srv.NextWithContext(ctx)
+		assertNil(t, err)
+		assertEqual(t, "https://backup.example.com:443", baseURL)
+	}
 }
 
 type feedbackRecorder struct {
