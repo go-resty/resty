@@ -1362,3 +1362,25 @@ func TestLoadBalancerFeedbackPreparationError(t *testing.T) {
 		t.Errorf("preparation error=%v feedback=%+v", err, lb.reports)
 	}
 }
+
+// A zero or negative recovery or refresh duration used to panic in the
+// time.Ticker; like NewWeightedRoundRobin(0) it now falls back to the default.
+func TestLoadBalancerNonPositiveDurations(t *testing.T) {
+	for _, d := range []time.Duration{0, -time.Second} {
+		wrr, err := NewWeightedRoundRobin(d, &Host{BaseURL: "https://example.com", Weight: 1})
+		assertNil(t, err)
+		assertEqual(t, 120*time.Second, wrr.recovery)
+		wrr.SetRecoveryDuration(d)
+		assertEqual(t, 120*time.Second, wrr.recovery)
+		assertNil(t, wrr.Close())
+
+		srv, err := newSRVWeightedRoundRobin("_sample-server", "tcp", "example.com", "https",
+			func() ([]*net.SRV, error) {
+				return []*net.SRV{{Target: "service1.example.com.", Port: 443, Weight: 1}}, nil
+			})
+		assertNil(t, err)
+		srv.SetRecoveryDuration(d)
+		srv.SetRefreshDuration(d)
+		assertNil(t, srv.Close())
+	}
+}
