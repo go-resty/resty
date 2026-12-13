@@ -122,6 +122,10 @@ type Host struct {
 	//	Default value is 5
 	MaxFailures int
 
+	// priority is the SRV record priority; only the active hosts with the
+	// lowest value are used (RFC 2782). It is zero for every other host.
+	priority uint16
+
 	state          HostState
 	currentWeight  int
 	failedRequests int
@@ -208,10 +212,18 @@ func (wrr *WeightedRoundRobin) NextWithContext(ctx context.Context) (string, err
 	wrr.lock.Lock()
 	defer wrr.lock.Unlock()
 
+	// Use the lowest priority that still has an active host.
+	priority := -1
+	for _, h := range wrr.hosts {
+		if h.state == HostStateActive && (priority < 0 || int(h.priority) < priority) {
+			priority = int(h.priority)
+		}
+	}
+
 	var best *Host
 	total := 0
 	for _, h := range wrr.hosts {
-		if h.state == HostStateInActive {
+		if h.state == HostStateInActive || int(h.priority) != priority {
 			continue
 		}
 
@@ -476,7 +488,7 @@ func (swrr *SRVWeightedRoundRobin) Refresh() error {
 	for idx, addr := range addrs {
 		domain := strings.TrimRight(addr.Target, ".")
 		baseURL := fmt.Sprintf("%s://%s:%d", swrr.HttpScheme, domain, addr.Port)
-		hosts[idx] = &Host{BaseURL: baseURL, Weight: int(addr.Weight)}
+		hosts[idx] = &Host{BaseURL: baseURL, Weight: int(addr.Weight), priority: addr.Priority}
 	}
 
 	return swrr.wrr.Refresh(hosts...)
