@@ -153,7 +153,7 @@ var ErrNoActiveHost = errors.New("resty: no active host")
 // NewWeightedRoundRobin creates a Weighted Round-Robin (WRR) load balancer with
 // the given recovery duration and hosts.
 func NewWeightedRoundRobin(recovery time.Duration, hosts ...*Host) (*WeightedRoundRobin, error) {
-	if recovery == 0 {
+	if recovery <= 0 {
 		recovery = 120 * time.Second // defaults to 120 seconds
 	}
 	wrr := &WeightedRoundRobin{
@@ -328,7 +328,11 @@ func (wrr *WeightedRoundRobin) SetOnStateChange(fn HostStateChangeFunc) {
 }
 
 // SetRecoveryDuration updates the host recovery interval used by the WRR ticker.
+// A zero or negative duration sets the default of 120 seconds.
 func (wrr *WeightedRoundRobin) SetRecoveryDuration(d time.Duration) {
+	if d <= 0 {
+		d = 120 * time.Second
+	}
 	wrr.lock.Lock()
 	defer wrr.lock.Unlock()
 	wrr.recovery = d
@@ -483,7 +487,11 @@ func (swrr *SRVWeightedRoundRobin) Refresh() error {
 }
 
 // SetRefreshDuration changes the SRV refresh interval (default: 180 seconds).
+// A zero or negative duration sets the default.
 func (swrr *SRVWeightedRoundRobin) SetRefreshDuration(d time.Duration) {
+	if d <= 0 {
+		d = 180 * time.Second
+	}
 	swrr.lock.Lock()
 	defer swrr.lock.Unlock()
 	swrr.tick.Reset(d)
