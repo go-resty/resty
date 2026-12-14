@@ -7,10 +7,12 @@ package resty
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -204,4 +206,85 @@ func TestDebugLoggerNilSafeguards(t *testing.T) {
 	req.IsDebug = true
 	res := &Response{Request: req}
 	debugLogger(c, res)
+}
+
+func TestJSONIndentDetachesFromPool(t *testing.T) {
+	const want = "{\n   \"first\": 1,\n   \"payload\": \"aaaaaaaaaaaaaaaa\"\n}"
+	out := jsonIndent([]byte(`{"first":1,"payload":"aaaaaaaaaaaaaaaa"}`))
+	assertEqual(t, want, string(out))
+
+	// Reuse pooled buffers immediately; out must not alias a buffer returned to bufPool.
+	for range 16 {
+		buf := acquireBuffer()
+		buf.WriteString("OVERWRITTEN-POOLED-BUFFER-CONTENT-0123456789")
+		releaseBuffer(buf)
+		_ = jsonIndent([]byte(`{"second":2,"payload":"bbbbbbbbbbbbbbbb"}`))
+	}
+	assertEqual(t, want, string(out))
+}
+
+func TestDebugLogConcurrentJSONStringBodies(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	const (
+		workers = 8
+		iters   = 100
+	)
+	expected := make(map[string]string, workers)
+	payloads := make([]string, workers)
+	for id := range workers {
+		cid := fmt.Sprintf("worker-%d", id)
+		payloads[id] = fmt.Sprintf(`{"worker":%d,"pad":"%s"}`, id, strings.Repeat("x", 64))
+		expected[cid] = fmt.Sprintf("{\n   \"worker\": %d,\n   \"pad\": \"%s\"\n}", id, strings.Repeat("x", 64))
+	}
+
+	c := dcnld().SetDebugLogFormatter(func(*DebugLog) string { return "" })
+	defer c.Close()
+
+	var (
+		mu       sync.Mutex
+		mismatch string
+	)
+	c.OnDebugLog(func(dl *DebugLog) {
+		want, ok := expected[dl.Request.CorrelationID]
+		if !ok || dl.Request.Body != want {
+			mu.Lock()
+			if mismatch == "" {
+				mismatch = fmt.Sprintf("cid=%q got body %q, want %q", dl.Request.CorrelationID, dl.Request.Body, want)
+			}
+			mu.Unlock()
+		}
+	})
+
+	var wg sync.WaitGroup
+	for id := range workers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			cid := fmt.Sprintf("worker-%d", id)
+			for range iters {
+				res, err := c.R().
+					SetCorrelationID(cid).
+					SetHeader("Content-Type", "application/json").
+					SetBody(payloads[id]).
+					Post(ts.URL)
+				if err != nil {
+					t.Errorf("request failed: %v", err)
+					return
+				}
+				if res.StatusCode() != http.StatusOK {
+					t.Errorf("unexpected status: %d", res.StatusCode())
+					return
+				}
+			}
+		}(id)
+	}
+	wg.Wait()
+
+	if mismatch != "" {
+		t.Fatal(mismatch)
+	}
 }

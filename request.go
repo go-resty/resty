@@ -1969,5 +1969,5 @@ func jsonIndent(v []byte) []byte {
 	if err := json.Indent(buf, v, "", "   "); err != nil {
 		return v
 	}
-	return buf.Bytes()
+	return bytes.Clone(buf.Bytes())
 }
