@@ -1585,6 +1585,68 @@ func TestAutoParseReleasesBodyWithoutResult(t *testing.T) {
 	}
 }
 
+func TestSuccessWithoutResultClearsResultError(t *testing.T) {
+	type result struct {
+		OK bool
+	}
+	type apiError struct {
+		Message string
+	}
+
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		body       string
+		setResult  bool
+	}{
+		{"success without result", http.StatusOK, `{"ok":true}`, false},
+		{"success with result", http.StatusOK, `{"ok":true}`, true},
+		{"failure with error result", http.StatusBadRequest, `{"message":"bad request"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set(hdrContentTypeKey, "application/json")
+				w.WriteHeader(tc.statusCode)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer ts.Close()
+
+			c := dcnl()
+			defer c.Close()
+
+			errResult := &apiError{}
+			req := c.R().SetResultError(errResult)
+			okResult := &result{}
+			if tc.setResult {
+				req.SetResult(okResult)
+			}
+			res, err := req.Get(ts.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertEqual(t, tc.statusCode, res.StatusCode())
+
+			if tc.statusCode == http.StatusBadRequest {
+				assertEqual(t, errResult, res.ResultError())
+				assertEqual(t, "bad request", errResult.Message)
+				assertEqual(t, false, okResult.OK)
+				return
+			}
+
+			if tc.setResult {
+				assertEqual(t, okResult, res.Result())
+				assertEqual(t, true, okResult.OK)
+			} else {
+				assertEqual(t, tc.body, res.String())
+				assertNil(t, res.Result())
+			}
+			if got := res.ResultError(); got != nil {
+				t.Fatalf("successful response returned result error: %#v", got)
+			}
+		})
+	}
+}
+
 // A save-to-file response body belongs to MiddlewareResponseSaveToFile, so
 // AutoParse must not buffer it even though a decoder matches its content type.
 func TestAutoParseDoesNotBufferSaveToFileBody(t *testing.T) {

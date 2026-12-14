@@ -688,12 +688,14 @@ func MiddlewareResponseAutoParse(c *Client, res *Response) (err error) {
 	}
 
 	// HTTP status code > 199 and < 300, considered as Result
-	if res.IsStatusSuccess() && res.Request.Result != nil {
+	if res.IsStatusSuccess() {
 		res.Request.ResultError = nil
-		defer closeq(res.Body)
-		err = decFunc(res.Body, res.Request.Result)
-		res.IsRead = true
-		return
+		if res.Request.Result != nil {
+			defer closeq(res.Body)
+			err = decFunc(res.Body, res.Request.Result)
+			res.IsRead = true
+			return
+		}
 	}
 
 	// HTTP status code > 399, considered as Error
