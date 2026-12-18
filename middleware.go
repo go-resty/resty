@@ -664,13 +664,17 @@ func handleRequestBody(c *Client, r *Request) error {
 // When [Request.SetResult], [Request.SetResultError], or [Client.SetResultError]
 // is used, the body is automatically unmarshalled into the provided object.
 func MiddlewareResponseAutoParse(c *Client, res *Response) (err error) {
+	// Clear a registered error model even if no response body will be decoded.
+	if res.IsStatusSuccess() {
+		res.Request.ResultError = nil
+	}
+
 	if (res.CascadeError != nil && (res.Request.isMultiPart && res.StatusCode() == 0)) ||
 		res.Request.IsResponseDoNotParse {
 		return // move on
 	}
 
 	if res.StatusCode() == http.StatusNoContent {
-		res.Request.ResultError = nil
 		return
 	}
 
@@ -688,14 +692,11 @@ func MiddlewareResponseAutoParse(c *Client, res *Response) (err error) {
 	}
 
 	// HTTP status code > 199 and < 300, considered as Result
-	if res.IsStatusSuccess() {
-		res.Request.ResultError = nil
-		if res.Request.Result != nil {
-			defer closeq(res.Body)
-			err = decFunc(res.Body, res.Request.Result)
-			res.IsRead = true
-			return
-		}
+	if res.IsStatusSuccess() && res.Request.Result != nil {
+		defer closeq(res.Body)
+		err = decFunc(res.Body, res.Request.Result)
+		res.IsRead = true
+		return
 	}
 
 	// HTTP status code > 399, considered as Error

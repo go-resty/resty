@@ -1594,18 +1594,22 @@ func TestSuccessWithoutResultClearsResultError(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name       string
-		statusCode int
-		body       string
-		setResult  bool
+		name        string
+		statusCode  int
+		contentType string
+		body        string
+		setResult   bool
 	}{
-		{"success without result", http.StatusOK, `{"ok":true}`, false},
-		{"success with result", http.StatusOK, `{"ok":true}`, true},
-		{"failure with error result", http.StatusBadRequest, `{"message":"bad request"}`, true},
+		{"success without result", http.StatusOK, "application/json", `{"ok":true}`, false},
+		{"success with result", http.StatusOK, "application/json", `{"ok":true}`, true},
+		{"no content", http.StatusNoContent, "", "", false},
+		{"no decoder", http.StatusOK, "text/plain", "ok", false},
+		{"failure with result", http.StatusBadRequest, "application/json", `{"message":"bad request"}`, true},
+		{"failure without result", http.StatusBadRequest, "application/json", `{"message":"bad request"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set(hdrContentTypeKey, "application/json")
+				w.Header().Set(hdrContentTypeKey, tc.contentType)
 				w.WriteHeader(tc.statusCode)
 				_, _ = io.WriteString(w, tc.body)
 			}))
