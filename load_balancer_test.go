@@ -1362,3 +1362,43 @@ func TestLoadBalancerFeedbackPreparationError(t *testing.T) {
 		t.Errorf("preparation error=%v feedback=%+v", err, lb.reports)
 	}
 }
+
+func TestSRVWeightedRoundRobinServiceUnavailable(t *testing.T) {
+	lookupErr := errors.New("temporary lookup failure")
+	addrs := []*net.SRV{{Target: "primary.example.com.", Port: 443, Weight: 1}}
+	var err error
+	srv, initErr := newSRVWeightedRoundRobin("sample-server", "tcp", "example.com", "https",
+		func() ([]*net.SRV, error) { return addrs, err })
+	if initErr != nil {
+		t.Fatal(initErr)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	checkNext := func(wantURL string, wantErr error) {
+		t.Helper()
+		gotURL, gotErr := srv.NextWithContext(context.Background())
+		if gotURL != wantURL || !errors.Is(gotErr, wantErr) {
+			t.Fatalf("NextWithContext() = (%q, %v), want (%q, %v)", gotURL, gotErr, wantURL, wantErr)
+		}
+	}
+	checkNext("https://primary.example.com:443", nil)
+
+	err = lookupErr
+	if got := srv.Refresh(); !errors.Is(got, lookupErr) {
+		t.Fatalf("Refresh() = %v, want %v", got, lookupErr)
+	}
+	checkNext("https://primary.example.com:443", nil)
+
+	err = nil
+	addrs = []*net.SRV{{Target: "."}}
+	if err := srv.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	checkNext("", ErrNoActiveHost)
+
+	addrs = []*net.SRV{{Target: "replacement.example.com.", Port: 8443, Weight: 1}}
+	if err := srv.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	checkNext("https://replacement.example.com:8443", nil)
+}

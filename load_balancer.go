@@ -472,6 +472,11 @@ func (swrr *SRVWeightedRoundRobin) Refresh() error {
 		return err
 	}
 
+	// RFC 2782: a sole root target means the service is unavailable.
+	if len(addrs) == 1 && addrs[0].Target == "." {
+		addrs = nil
+	}
+
 	hosts := make([]*Host, len(addrs))
 	for idx, addr := range addrs {
 		domain := strings.TrimRight(addr.Target, ".")
