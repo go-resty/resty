@@ -1098,6 +1098,53 @@ func TestMultipartFileNameCannotInjectParts(t *testing.T) {
 	assertEqual(t, "", gotRole)
 }
 
+func TestMultipartEmptyOrderedValues(t *testing.T) {
+	var attempts int32
+	ts := createTestServer(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&attempts, 1)
+		if r.ContentLength <= 0 {
+			t.Errorf("attempt %d: missing multipart content length", n)
+		}
+		if err := r.ParseMultipartForm(4096); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer r.MultipartForm.RemoveAll()
+		want := []string{"first", "middle", "", "last"}
+		if got := r.MultipartForm.Value["tag"]; !slices.Equal(got, want) {
+			t.Errorf("attempt %d: got %q, want %q", n, got, want)
+		}
+		if n == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
+	defer ts.Close()
+
+	c := dcnl()
+	defer c.Close()
+	res, err := c.R().
+		SetRetryCount(1).
+		SetRetryWaitTime(time.Millisecond).
+		SetRetryMaxWaitTime(2*time.Millisecond).
+		SetRetryAllowNonIdempotent(true).
+		AddRetryConditions(func(res *Response, _ error) bool {
+			return res != nil && res.StatusCode() == http.StatusServiceUnavailable
+		}).
+		SetMultipartContentLength(true).
+		SetMultipartOrderedFormData("tag", []string{"first"}).
+		SetMultipartOrderedFormData("tag", nil).
+		SetMultipartFields(
+			&MultipartField{Name: "tag", Values: []string{}},
+			&MultipartField{Name: "tag", Values: []string{}, Reader: strings.NewReader("middle")},
+		).
+		SetMultipartOrderedFormData("tag", []string{"", "last"}).
+		Post(ts.URL)
+	assertNil(t, err)
+	assertEqual(t, http.StatusOK, res.StatusCode())
+	assertEqual(t, int32(2), atomic.LoadInt32(&attempts))
+}
+
 // A field carrying only Values has no reader to rewind, so it must not make the
 // retry fail with ErrReaderNotSeekable.
 func TestMultipartRetryWithOrderedFormData(t *testing.T) {
