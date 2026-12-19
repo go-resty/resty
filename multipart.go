@@ -59,7 +59,8 @@ type MultipartField struct {
 
 	// Values is used to provide ordered multipart form-data values for a field.
 	//
-	// It is primarily intended for ordered form field use cases.
+	// A value-only field with a nil or empty slice sends no parts.
+	// Use []string{""} to send one empty value.
 	Values []string
 
 	// tempBuf is used to preserve the byte(s) read from the file to detect the content type.
@@ -99,7 +100,7 @@ func (mf *MultipartField) resetReader() error {
 }
 
 func (mf *MultipartField) isValues() bool {
-	return len(mf.Values) > 0
+	return len(mf.Values) > 0 || (mf.FilePath == "" && mf.FileName == "" && mf.Reader == nil)
 }
 
 func (mf *MultipartField) close() {
