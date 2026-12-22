@@ -616,3 +616,93 @@ func TestCloneCookiePublicPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestInferTypeNilAndPointers(t *testing.T) {
+	type sample struct {
+		Name string `json:"name" xml:"name"`
+	}
+
+	assertNil(t, inferType(nil))
+	assertEqual(t, reflect.Invalid, inferKind(nil))
+	assertNil(t, newInterface(nil))
+
+	assertEqual(t, reflect.TypeFor[sample](), inferType(sample{}))
+	assertEqual(t, reflect.TypeFor[sample](), inferType(&sample{}))
+	assertEqual(t, reflect.TypeFor[sample](), inferType((*sample)(nil)))
+	assertEqual(t, reflect.Struct, inferKind((*sample)(nil)))
+
+	if _, ok := newInterface((*sample)(nil)).(*sample); !ok {
+		t.Fatalf("expected *sample from newInterface((*sample)(nil))")
+	}
+
+	// Single-level dereference is preserved for pointer-to-pointer and pointer-to-interface.
+	var nilSample *sample
+	assertEqual(t, reflect.TypeFor[*sample](), inferType(&nilSample))
+	assertEqual(t, reflect.TypeFor[*sample](), inferType((**sample)(nil)))
+	assertEqual(t, reflect.Pointer, inferKind((**sample)(nil)))
+
+	var r io.Reader
+	assertNil(t, inferType(r))
+	assertEqual(t, reflect.TypeFor[io.Reader](), inferType(&r))
+	assertEqual(t, reflect.TypeFor[io.Reader](), inferType((*io.Reader)(nil)))
+	assertEqual(t, reflect.Interface, inferKind((*any)(nil)))
+}
+
+func TestNilAndTypedNilCallSites(t *testing.T) {
+	type payload struct {
+		Name string `json:"name" xml:"name"`
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/err" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"name":"bad"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"name":"ok"}`))
+	}))
+	defer srv.Close()
+
+	c := New()
+	defer c.Close()
+
+	c.SetResultError((*payload)(nil))
+	assertEqual(t, reflect.TypeFor[payload](), c.ResultError())
+
+	res, err := c.R().Get(srv.URL + "/err")
+	assertNil(t, err)
+	errVal, ok := res.ResultError().(*payload)
+	if !ok || errVal.Name != "bad" {
+		t.Fatalf("unexpected ResultError: %#v", res.ResultError())
+	}
+
+	c.SetResultError(nil)
+	assertNil(t, c.ResultError())
+
+	cloned := c.R().
+		SetResult((*payload)(nil)).
+		SetResultError((*payload)(nil)).
+		Clone(context.Background())
+	if _, ok := cloned.Result.(*payload); !ok {
+		t.Fatalf("expected *payload on cloned Result, got %T", cloned.Result)
+	}
+	if _, ok := cloned.ResultError.(*payload); !ok {
+		t.Fatalf("expected *payload on cloned ResultError, got %T", cloned.ResultError)
+	}
+
+	assertEqual(t, jsonContentType, detectContentType((*payload)(nil)))
+	_, err = c.R().SetDebug(true).SetBody((*payload)(nil)).Post(srv.URL)
+	assertNil(t, err)
+	_, err = c.R().SetHeader(hdrContentTypeKey, "application/xml").SetBody((*payload)(nil)).Post(srv.URL)
+	assertNil(t, err)
+
+	var gotSSE *payload
+	sse := NewSSESource().OnMessage(func(e any) {
+		gotSSE, _ = e.(*payload)
+	}, (*payload)(nil))
+	sse.handleCallback(&SSE{Data: `{"name":"stream"}`})
+	if gotSSE == nil || gotSSE.Name != "stream" {
+		t.Fatalf("unexpected SSE payload: %#v", gotSSE)
+	}
+}
