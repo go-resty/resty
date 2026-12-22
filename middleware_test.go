@@ -1610,6 +1610,45 @@ func TestAutoParseDoesNotBufferSaveToFileBody(t *testing.T) {
 	assertEqual(t, `{"a":1}`, string(b))
 }
 
+func TestAutoParseRewindsBufferedBodyForSaveToFile(t *testing.T) {
+	const payload = `{"id":42}`
+	for _, status := range []int{http.StatusOK, http.StatusBadRequest} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set(hdrContentTypeKey, "application/json")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, payload)
+			}))
+			defer ts.Close()
+
+			c := dcnl().AddContentTypeDecoder("application/json", func(r io.Reader, v any) error {
+				// A single Decode can finish without reading EOF.
+				return json.NewDecoder(r).Decode(v)
+			})
+			defer c.Close()
+
+			output := filepath.Join(t.TempDir(), "response.json")
+			req := c.R().SetResponseBodyUnlimitedReads(true).SetResponseSaveFileName(output)
+			var result struct{ ID int }
+			if status == http.StatusOK {
+				req.SetResult(&result)
+			} else {
+				req.SetResultError(&result)
+			}
+
+			res, err := req.Get(ts.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertEqual(t, 42, result.ID)
+			data, err := os.ReadFile(output)
+			assertError(t, err)
+			assertEqual(t, payload, string(data))
+			assertEqual(t, int64(len(payload)), res.Size())
+		})
+	}
+}
+
 func TestCalculateMultipartContentLength(t *testing.T) {
 	c := dcnl()
 	defer c.Close()

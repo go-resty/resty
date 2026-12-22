@@ -687,13 +687,22 @@ func MiddlewareResponseAutoParse(c *Client, res *Response) (err error) {
 		return
 	}
 
+	decode := func(v any) error {
+		defer closeq(res.Body)
+		// A decoder can finish without reaching EOF. Rewind buffered bodies
+		// so later middleware, such as save to file, sees the whole response.
+		if body, ok := res.Body.(*nopReadCloser); ok && body.resetOnEOF {
+			defer body.Reset()
+		}
+		err := decFunc(res.Body, v)
+		res.IsRead = true
+		return err
+	}
+
 	// HTTP status code > 199 and < 300, considered as Result
 	if res.IsStatusSuccess() && res.Request.Result != nil {
 		res.Request.ResultError = nil
-		defer closeq(res.Body)
-		err = decFunc(res.Body, res.Request.Result)
-		res.IsRead = true
-		return
+		return decode(res.Request.Result)
 	}
 
 	// HTTP status code > 399, considered as Error
@@ -704,10 +713,7 @@ func MiddlewareResponseAutoParse(c *Client, res *Response) (err error) {
 		}
 
 		if res.Request.ResultError != nil {
-			defer closeq(res.Body)
-			err = decFunc(res.Body, res.Request.ResultError)
-			res.IsRead = true
-			return
+			return decode(res.Request.ResultError)
 		}
 	}
 
