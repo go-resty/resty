@@ -243,18 +243,30 @@ func getPointer(v any) any {
 }
 
 func inferType(v any) reflect.Type {
-	return reflect.Indirect(reflect.ValueOf(v)).Type()
-}
-
-func inferKind(v any) reflect.Kind {
-	return inferType(v).Kind()
-}
-
-func newInterface(v any) any {
 	if v == nil {
 		return nil
 	}
-	return reflect.New(inferType(v)).Interface()
+	t := reflect.TypeOf(v)
+	if t.Kind() == reflect.Ptr {
+		return t.Elem()
+	}
+	return t
+}
+
+func inferKind(v any) reflect.Kind {
+	t := inferType(v)
+	if t == nil {
+		return reflect.Invalid
+	}
+	return t.Kind()
+}
+
+func newInterface(v any) any {
+	t := inferType(v)
+	if t == nil {
+		return nil
+	}
+	return reflect.New(t).Interface()
 }
 
 func functionName(i any) string {
