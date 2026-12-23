@@ -6,6 +6,7 @@
 package resty
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"time"
@@ -54,6 +55,8 @@ type (
 		Attempt int `json:"attempt"`
 		// Body is the request body as a string, truncated to DebugBodyLimit if set.
 		Body string `json:"body"`
+
+		ctx context.Context
 	}
 
 	// DebugLogResponse captures debug information about a [Response].
@@ -76,6 +79,15 @@ type (
 		Body string `json:"body"`
 	}
 )
+
+// Context returns the context of the request associated with the debug log.
+// It returns context.Background if no context is available.
+func (r *DebugLogRequest) Context() context.Context {
+	if r == nil || r.ctx == nil {
+		return context.Background()
+	}
+	return r.ctx
+}
 
 // DebugLogFormatter formats a [DebugLog] as a human-readable multi-line string.
 //
@@ -142,7 +154,7 @@ func debugLogger(c *Client, res *Response) {
 	// assertion anyway so a logging path can never panic.
 	rql, _ := req.values[debugRequestLogKey].(*DebugLogRequest)
 	if rql == nil {
-		rql = &DebugLogRequest{}
+		rql = &DebugLogRequest{ctx: req.Context()}
 	}
 
 	if res.RawResponse != nil && res.RawResponse.Request != nil {
@@ -206,6 +218,7 @@ func prepareRequestDebugInfo(c *Client, r *Request) {
 	}
 
 	rdl := &DebugLogRequest{
+		ctx:           r.Context(),
 		CorrelationID: r.CorrelationID,
 		Host:          rr.URL.Host,
 		URI:           rr.URL.RequestURI(),
