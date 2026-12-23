@@ -10,6 +10,7 @@ package resty
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -218,6 +219,15 @@ func (ht *Hedging) RoundTrip(req *http.Request) (*http.Response, error) {
 		return underlying.RoundTrip(req)
 	}
 
+	// Concurrent attempts cannot share one body stream: each transport would
+	// consume part of it, so no attempt would send a complete body (typically
+	// surfacing as a "ContentLength=N with Body length 0" error). Hedge a
+	// request with a body only when the body can be reproduced per attempt.
+	hasBody := req.Body != nil && req.Body != http.NoBody
+	if hasBody && req.GetBody == nil {
+		return underlying.RoundTrip(req)
+	}
+
 	reqCtx := req.Context()
 
 	type result struct {
@@ -285,19 +295,44 @@ spawn:
 			}
 		}
 
+		// Give every attempt its own copy of the body; the clones otherwise
+		// share one stream and split it between them.
+		var attemptBody io.ReadCloser
+		if hasBody {
+			var err error
+			if attemptBody, err = req.GetBody(); err != nil {
+				if i == 0 {
+					return underlying.RoundTrip(req)
+				}
+				// earlier attempts are already in flight, so wait for those
+				break spawn
+			}
+			if i == 0 {
+				// no attempt sends the original body, and a RoundTripper has to close it
+				_ = req.Body.Close()
+			}
+		}
+
 		attemptCtx, attemptCancel := context.WithCancel(reqCtx)
 
 		mu.Lock()
 		if decided {
 			mu.Unlock()
 			attemptCancel()
+			if attemptBody != nil {
+				_ = attemptBody.Close()
+			}
 			break spawn
 		}
 		inflight[i] = attemptCancel
 		mu.Unlock()
 
 		go func(i int, attemptCancel context.CancelFunc) {
-			resp, err := underlying.RoundTrip(req.Clone(attemptCtx))
+			attemptReq := req.Clone(attemptCtx)
+			if attemptBody != nil {
+				attemptReq.Body = attemptBody
+			}
+			resp, err := underlying.RoundTrip(attemptReq)
 
 			if !decide(i) {
 				attemptCancel()

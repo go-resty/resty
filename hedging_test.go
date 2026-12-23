@@ -804,3 +804,96 @@ func TestHedgingSpawnLoopStopsOnceDecided(t *testing.T) {
 	// every run still has to produce exactly one usable response
 	assertTrue(t, attempts.Load() >= runs, "expected at least one attempt per run")
 }
+
+func TestHedgingBodyReproducedPerAttempt(t *testing.T) {
+	const payload = "0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	var mu sync.Mutex
+	bodies := make(map[int]string)
+	var attemptCount int32
+	ts := createTestServer(func(w http.ResponseWriter, r *http.Request) {
+		attempt := atomic.AddInt32(&attemptCount, 1)
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies[int(attempt)] = string(b)
+		mu.Unlock()
+		// keep the first attempt in flight so the hedged attempts overlap
+		time.Sleep(100 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	})
+	defer ts.Close()
+
+	h := NewHedging().
+		SetDelay(10 * time.Millisecond).
+		SetMaxRequest(3).
+		SetMaxRequestPerSecond(0).
+		SetNonReadOnlyAllowed(true)
+
+	c := dcnl().SetHedging(h)
+
+	resp, err := c.R().
+		SetBody(payload).
+		SetMethod(MethodPost).
+		Execute(MethodPost, ts.URL)
+	assertError(t, err)
+	assertEqual(t, http.StatusOK, resp.StatusCode())
+
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) < 2 {
+		t.Fatalf("expected at least 2 hedged attempts, got %d", len(bodies))
+	}
+	for id, body := range bodies {
+		if body != payload {
+			t.Errorf("attempt %d received corrupted body %q, want %q", id, body, payload)
+		}
+	}
+}
+
+type closeCountingBody struct {
+	io.Reader
+	closed *atomic.Int32
+}
+
+func (b *closeCountingBody) Close() error {
+	b.closed.Add(1)
+	return nil
+}
+
+func TestHedgingClosesEveryRequestBody(t *testing.T) {
+	var opened, closed atomic.Int32
+	newBody := func() (io.ReadCloser, error) {
+		opened.Add(1)
+		return &closeCountingBody{Reader: strings.NewReader("payload"), closed: &closed}, nil
+	}
+
+	h := NewHedging().
+		SetDelay(0).
+		SetMaxRequest(3).
+		SetMaxRequestPerSecond(0).
+		SetNonReadOnlyAllowed(true)
+	h.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		b, err := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if err != nil || string(b) != "payload" {
+			return nil, fmt.Errorf("body %q, err %v", b, err)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+	}))
+
+	req, err := http.NewRequest(MethodPost, "http://127.0.0.1:65535/", nil)
+	assertNil(t, err)
+	req.Body, _ = newBody()
+	req.GetBody = newBody
+
+	resp, err := h.RoundTrip(req)
+	assertNil(t, err)
+	assertNil(t, resp.Body.Close())
+
+	deadline := time.Now().Add(3 * time.Second)
+	for closed.Load() != opened.Load() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	assertEqual(t, opened.Load(), closed.Load(), "every opened request body must be closed")
+}
