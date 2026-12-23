@@ -850,3 +850,50 @@ func TestHedgingBodyReproducedPerAttempt(t *testing.T) {
 		}
 	}
 }
+
+type closeCountingBody struct {
+	io.Reader
+	closed *atomic.Int32
+}
+
+func (b *closeCountingBody) Close() error {
+	b.closed.Add(1)
+	return nil
+}
+
+func TestHedgingClosesEveryRequestBody(t *testing.T) {
+	var opened, closed atomic.Int32
+	newBody := func() (io.ReadCloser, error) {
+		opened.Add(1)
+		return &closeCountingBody{Reader: strings.NewReader("payload"), closed: &closed}, nil
+	}
+
+	h := NewHedging().
+		SetDelay(0).
+		SetMaxRequest(3).
+		SetMaxRequestPerSecond(0).
+		SetNonReadOnlyAllowed(true)
+	h.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		b, err := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if err != nil || string(b) != "payload" {
+			return nil, fmt.Errorf("body %q, err %v", b, err)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+	}))
+
+	req, err := http.NewRequest(MethodPost, "http://127.0.0.1:65535/", nil)
+	assertNil(t, err)
+	req.Body, _ = newBody()
+	req.GetBody = newBody
+
+	resp, err := h.RoundTrip(req)
+	assertNil(t, err)
+	assertNil(t, resp.Body.Close())
+
+	deadline := time.Now().Add(3 * time.Second)
+	for closed.Load() != opened.Load() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	assertEqual(t, opened.Load(), closed.Load(), "every opened request body must be closed")
+}
