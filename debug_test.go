@@ -6,13 +6,108 @@
 package resty
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
+
+func TestDebugLogRequestContextConcurrentRequests(t *testing.T) {
+	type contextKey struct{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+	c := New().SetDebug(true).SetDebugLogFormatter(nil)
+	defer c.Close()
+	var mu sync.Mutex
+	seen := make(map[string]any)
+	c.OnDebugLog(func(dl *DebugLog) {
+		carrier, ok := any(dl.Request).(interface{ Context() context.Context })
+		if !ok {
+			t.Error("debug log request does not expose its request context")
+			return
+		}
+		mu.Lock()
+		seen[dl.Request.URI] = carrier.Context().Value(contextKey{})
+		mu.Unlock()
+	})
+	var wg sync.WaitGroup
+	for _, id := range []string{"one", "two"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx := context.WithValue(context.Background(), contextKey{}, id)
+			_, err := c.R().SetContext(ctx).Get(ts.URL + "/" + id)
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	assertEqual(t, "one", seen["/one"])
+	assertEqual(t, "two", seen["/two"])
+}
+
+func TestDebugLogRequestContextDefaults(t *testing.T) {
+	var nilRequest *DebugLogRequest
+	assertEqual(t, context.Background(), nilRequest.Context())
+	assertEqual(t, context.Background(), new(DebugLogRequest).Context())
+}
+
+func TestDebugLogRequestContextRetryAndFormatting(t *testing.T) {
+	type contextKey struct{}
+	ctx := context.WithValue(context.Background(), contextKey{}, "context-only-secret")
+	attempt := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempt++
+		if attempt == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+	c, lb := dcldb()
+	defer c.Close()
+	defer releaseBuffer(lb)
+	c.SetRetryCount(1).SetRetryWaitTime(time.Millisecond).
+		AddRetryConditions(func(res *Response, err error) bool {
+			return res != nil && res.StatusCode() == http.StatusServiceUnavailable
+		})
+	callbacks := 0
+	c.OnDebugLog(func(dl *DebugLog) {
+		callbacks++
+		assertEqual(t, ctx, dl.Request.Context())
+		assertEqual(t, "context-only-secret", dl.Request.Context().Value(contextKey{}))
+		jsonLog := DebugLogJSONFormatter(dl)
+		assertFalse(t, strings.Contains(jsonLog, "context-only-secret"))
+		assertFalse(t, strings.Contains(jsonLog, `"ctx"`))
+	})
+	_, err := c.R().SetContext(ctx).Get(ts.URL)
+	assertNil(t, err)
+	assertEqual(t, 2, callbacks)
+	assertFalse(t, strings.Contains(lb.String(), "context-only-secret"))
+}
+
+func TestDebugLogRequestContextWithoutPreparedRequest(t *testing.T) {
+	type contextKey struct{}
+	ctx := context.WithValue(context.Background(), contextKey{}, "fallback")
+	c := New().SetDebug(true).SetDebugLogFormatter(nil)
+	defer c.Close()
+	called := false
+	c.OnDebugLog(func(dl *DebugLog) {
+		called = true
+		assertEqual(t, ctx, dl.Request.Context())
+	})
+	debugLogger(c, &Response{Request: c.R().SetContext(ctx)})
+	assertTrue(t, called)
+}
 
 type headerInjectingTransport struct {
 	base    http.RoundTripper
