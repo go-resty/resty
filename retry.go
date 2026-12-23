@@ -218,11 +218,8 @@ func parseRetryAfterHeader(v string) (time.Duration, bool) {
 	}
 
 	// Retry-After: 120
-	if delay, err := strconv.ParseInt(v, 10, 64); err == nil {
-		if delay < 0 { // a negative delay doesn't make sense
-			return 0, false
-		}
-		if delay > int64(math.MaxInt64/time.Second) {
+	if delay, err := strconv.ParseUint(v, 10, 64); err == nil {
+		if delay > uint64(math.MaxInt64/time.Second) {
 			return time.Duration(math.MaxInt64), true
 		}
 		return time.Second * time.Duration(delay), true
