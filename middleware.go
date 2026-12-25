@@ -107,7 +107,7 @@ func parseRequestURL(c *Client, r *Request) error {
 				break
 			}
 		}
-		if buf.Len() > 0 {
+		if prev > 0 {
 			// write remainder
 			if prev < len(r.URL) {
 				buf.WriteString(r.URL[prev:])
