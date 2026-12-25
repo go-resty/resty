@@ -181,6 +181,50 @@ func Test_parseRequestURL(t *testing.T) {
 			expectedURL: "https://example.com/prefix/1/2",
 		},
 		{
+			name: "empty request path parameter at start of relative URL",
+			initClient: func(c *Client) {
+				c.SetBaseURL("https://example.com/api")
+			},
+			initRequest: func(r *Request) {
+				r.SetPathParam("prefix", "")
+				r.URL = "{prefix}/users"
+			},
+			expectedURL: "https://example.com/api/users",
+		},
+		{
+			name: "empty client path parameter at start of relative URL",
+			initClient: func(c *Client) {
+				c.SetBaseURL("https://example.com/api").
+					SetPathParam("prefix", "")
+			},
+			initRequest: func(r *Request) {
+				r.URL = "{prefix}/users"
+			},
+			expectedURL: "https://example.com/api/users",
+		},
+		{
+			name: "empty raw path parameter at start of relative URL",
+			initClient: func(c *Client) {
+				c.SetBaseURL("https://example.com/api")
+			},
+			initRequest: func(r *Request) {
+				r.SetPathRawParam("prefix", "")
+				r.URL = "{prefix}/users"
+			},
+			expectedURL: "https://example.com/api/users",
+		},
+		{
+			name: "empty path parameter as entire relative URL",
+			initClient: func(c *Client) {
+				c.SetBaseURL("https://example.com/api")
+			},
+			initRequest: func(r *Request) {
+				r.SetPathParam("prefix", "")
+				r.URL = "{prefix}"
+			},
+			expectedURL: "https://example.com/api",
+		},
+		{
 			name: "using BaseURL with absolute URL in request",
 			initClient: func(c *Client) {
 				c.SetBaseURL("https://foo.bar") // ignored
