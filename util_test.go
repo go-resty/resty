@@ -616,3 +616,32 @@ func TestCloneCookiePublicPaths(t *testing.T) {
 		})
 	}
 }
+func TestIsContentTypeCaseInsensitive(t *testing.T) {
+	jsonCases := []struct {
+		ct   string
+		want bool
+	}{
+		{"Application/JSON; charset=utf-8", true},
+		{"APPLICATION/VND.API+JSON", true},
+		{"text/plain; charset=utf-8", false},
+	}
+	for _, tc := range jsonCases {
+		if got := isJSONContentType(tc.ct); got != tc.want {
+			t.Errorf("isJSONContentType(%q) = %v, want %v", tc.ct, got, tc.want)
+		}
+	}
+
+	xmlCases := []struct {
+		ct   string
+		want bool
+	}{
+		{"Application/XML; charset=utf-8", true},
+		{"TEXT/XML", true},
+		{"application/octet-stream", false},
+	}
+	for _, tc := range xmlCases {
+		if got := isXMLContentType(tc.ct); got != tc.want {
+			t.Errorf("isXMLContentType(%q) = %v, want %v", tc.ct, got, tc.want)
+		}
+	}
+}
