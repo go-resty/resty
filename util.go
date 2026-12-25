@@ -188,12 +188,12 @@ func detectContentType(body any) string {
 
 func isJSONContentType(ct string) bool {
 	ct, _, _ = strings.Cut(ct, ";")
-	return strings.Contains(ct, jsonKey)
+	return strings.Contains(strings.ToLower(ct), jsonKey)
 }
 
 func isXMLContentType(ct string) bool {
 	ct, _, _ = strings.Cut(ct, ";")
-	return strings.Contains(ct, xmlKey)
+	return strings.Contains(strings.ToLower(ct), xmlKey)
 }
 
 func inferContentTypeMapKey(v string) string {
