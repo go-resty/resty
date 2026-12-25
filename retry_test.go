@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -1414,5 +1415,204 @@ func testStaticTime(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		timeNow = time.Now
+	})
+}
+
+func TestRetryStopsOnRequestContextDone(t *testing.T) {
+	t.Run("parent deadline skips retry callbacks and extra attempts with zero wait", func(t *testing.T) {
+		for range 10 {
+			var calls, condCalls, hookCalls, delayCalls int
+			c := dcnl().
+				SetRetryCount(3).
+				SetRetryWaitTime(0).
+				SetRetryMaxWaitTime(0).
+				AddRetryConditions(func(*Response, error) bool {
+					condCalls++
+					return true
+				}).
+				AddRetryHooks(func(*Response, error) {
+					hookCalls++
+				}).
+				SetRetryDelayStrategy(func(*Response, error) (time.Duration, error) {
+					delayCalls++
+					return 0, nil
+				}).
+				SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					calls++
+					<-req.Context().Done()
+					return nil, req.Context().Err()
+				}))
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+			res, err := c.R().SetContext(ctx).Get("http://example.invalid/slow")
+			cancel()
+			_ = c.Close()
+
+			assertErrorIs(t, context.DeadlineExceeded, err)
+			assertTrue(t, strings.Contains(err.Error(), "http://example.invalid/slow"),
+				"expected original url.Error context to be preserved, got: "+err.Error())
+			assertEqual(t, 1, calls)
+			assertEqual(t, 1, res.Request.Attempt)
+			assertEqual(t, 0, condCalls)
+			assertEqual(t, 0, hookCalls)
+			assertEqual(t, 0, delayCalls)
+		}
+	})
+
+	t.Run("parent deadline with non-seekable multipart reader preserves deadline error", func(t *testing.T) {
+		var calls, hookCalls int
+		c := dcnl().
+			SetRetryCount(2).
+			SetRetryAllowNonIdempotent(true).
+			AddRetryHooks(func(*Response, error) {
+				hookCalls++
+			}).
+			SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			}))
+		defer c.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		defer cancel()
+
+		_, err := c.R().
+			SetContext(ctx).
+			SetFileReader("file", "payload.txt", iotest.OneByteReader(strings.NewReader("payload"))).
+			Post("http://example.invalid/upload")
+
+		assertErrorIs(t, context.DeadlineExceeded, err)
+		assertFalse(t, errors.Is(err, ErrReaderNotSeekable))
+		assertEqual(t, 1, calls)
+		assertEqual(t, 0, hookCalls)
+	})
+
+	t.Run("parent deadline with non-context transport error wraps deadline", func(t *testing.T) {
+		var calls, hookCalls int
+		c := dcnl().
+			SetRetryCount(2).
+			AddRetryHooks(func(*Response, error) {
+				hookCalls++
+			}).
+			SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				<-req.Context().Done()
+				return nil, io.ErrUnexpectedEOF
+			}))
+		defer c.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		defer cancel()
+
+		_, err := c.R().SetContext(ctx).Get("http://example.invalid/eof")
+		assertErrorIs(t, context.DeadlineExceeded, err)
+		assertErrorIs(t, io.ErrUnexpectedEOF, err)
+		assertEqual(t, 1, calls)
+		assertEqual(t, 0, hookCalls)
+	})
+
+	t.Run("retryable response with done context skips retry hooks and delay", func(t *testing.T) {
+		for range 10 {
+			ctx, cancel := context.WithCancel(context.Background())
+
+			var calls, hookCalls, delayCalls int
+			c := dcnl().
+				SetRetryCount(2).
+				SetRetryWaitTime(0).
+				SetRetryMaxWaitTime(0).
+				AddRetryConditions(RetryConditionStatus5XX).
+				AddRetryHooks(func(*Response, error) {
+					hookCalls++
+				}).
+				SetRetryDelayStrategy(func(*Response, error) (time.Duration, error) {
+					delayCalls++
+					return 0, nil
+				}).
+				SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					calls++
+					cancel()
+					return &http.Response{
+						StatusCode: http.StatusServiceUnavailable,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader("unavailable")),
+						Request:    req,
+					}, nil
+				}))
+
+			res, err := c.R().SetContext(ctx).Get("http://example.invalid/503")
+			cancel()
+			_ = c.Close()
+
+			assertErrorIs(t, context.Canceled, err)
+			assertEqual(t, http.StatusServiceUnavailable, res.StatusCode())
+			assertEqual(t, 1, calls)
+			assertEqual(t, 0, hookCalls)
+			assertEqual(t, 0, delayCalls)
+		}
+	})
+
+	t.Run("context canceled in retry hook does not launch retry with zero wait", func(t *testing.T) {
+		for range 20 {
+			ctx, cancel := context.WithCancel(context.Background())
+
+			var calls int
+			c := dcnl().
+				SetRetryCount(2).
+				SetRetryWaitTime(0).
+				SetRetryMaxWaitTime(0).
+				AddRetryConditions(RetryConditionStatus5XX).
+				AddRetryHooks(func(*Response, error) {
+					cancel()
+				}).
+				SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					calls++
+					return &http.Response{
+						StatusCode: http.StatusServiceUnavailable,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader("unavailable")),
+						Request:    req,
+					}, nil
+				}))
+
+			_, err := c.R().SetContext(ctx).Get("http://example.invalid/503")
+			cancel()
+			_ = c.Close()
+
+			assertErrorIs(t, context.Canceled, err)
+			assertEqual(t, 1, calls)
+		}
+	})
+
+	t.Run("per-attempt SetTimeout still retries while request context is live", func(t *testing.T) {
+		var calls, hookCalls int
+		c := dcnl().
+			SetTimeout(10 * time.Millisecond).
+			SetRetryCount(1).
+			SetRetryWaitTime(0).
+			SetRetryMaxWaitTime(0).
+			AddRetryHooks(func(*Response, error) {
+				hookCalls++
+			}).
+			SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					<-req.Context().Done()
+					return nil, req.Context().Err()
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("ok")),
+					Request:    req,
+				}, nil
+			}))
+		defer c.Close()
+
+		res, err := c.R().Get("http://example.invalid/retry-timeout")
+		assertNil(t, err)
+		assertEqual(t, http.StatusOK, res.StatusCode())
+		assertEqual(t, "ok", res.String())
+		assertEqual(t, 2, calls)
+		assertEqual(t, 1, hookCalls)
 	})
 }

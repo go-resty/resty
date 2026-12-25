@@ -1550,11 +1550,11 @@ func (r *Request) Execute(method, url string) (res *Response, err error) {
 			// The per-attempt timeout context cancel func is owned and
 			// released by Client.execute (on transport error, or when the
 			// response body is closed), so there is nothing to cancel here.
-			if r.Context().Err() != nil {
-				if !errors.Is(err, context.DeadlineExceeded) {
-					err = wrapErrors(r.Context().Err(), err)
-					break
-				}
+			// If the request's own context is done (canceled or deadline
+			// exceeded), stop immediately rather than retrying.
+			if ctxErr := r.Context().Err(); ctxErr != nil {
+				err = wrapContextError(ctxErr, err)
+				break
 			}
 		}
 
@@ -1588,6 +1588,13 @@ func (r *Request) Execute(method, url string) (res *Response, err error) {
 				break
 			}
 
+			// Do not reset readers, invoke retry hooks, or schedule another
+			// attempt if the request context is already done.
+			if ctxErr := r.Context().Err(); ctxErr != nil {
+				err = wrapContextError(ctxErr, err)
+				break
+			}
+
 			// by default reset file readers
 			if resetErr := r.resetFileReaders(); resetErr != nil {
 				// if any error in reset readers, stop here
@@ -1610,11 +1617,18 @@ func (r *Request) Execute(method, url string) (res *Response, err error) {
 				break
 			}
 
+			// Re-check before waiting so a zero-duration timer cannot race with
+			// a context canceled inside a retry hook or delay strategy.
+			if ctxErr := r.Context().Err(); ctxErr != nil {
+				err = wrapContextError(ctxErr, err)
+				break
+			}
+
 			timer := time.NewTimer(waitDuration)
 			select {
 			case <-r.Context().Done():
 				isCtxDone = true
-				err = wrapErrors(r.Context().Err(), err)
+				err = wrapContextError(r.Context().Err(), err)
 				break
 			case <-timer.C:
 			}
@@ -1961,6 +1975,13 @@ func (r *Request) withTimeout() *http.Request {
 		return r.RawRequest.WithContext(ctx)
 	}
 	return r.RawRequest
+}
+
+func wrapContextError(ctxErr, err error) error {
+	if errors.Is(err, ctxErr) {
+		return err
+	}
+	return wrapErrors(ctxErr, err)
 }
 
 func jsonIndent(v []byte) []byte {
