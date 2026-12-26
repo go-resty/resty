@@ -216,6 +216,24 @@ func TestCurl_buildCurlCmd(t *testing.T) {
 			expected: "curl -X GET 'http://example.com?param1=value1&param2=value2'",
 		},
 		{
+			name:     "With Brackets in Query Key",
+			method:   "GET",
+			url:      "http://example.com?filter[name]=alice",
+			expected: "curl -X GET --globoff 'http://example.com?filter[name]=alice'",
+		},
+		{
+			name:     "With Braces in Query Value",
+			method:   "GET",
+			url:      "http://example.com?tags={red,blue}",
+			expected: "curl -X GET --globoff 'http://example.com?tags={red,blue}'",
+		},
+		{
+			name:     "With Encoded Brackets",
+			method:   "GET",
+			url:      "http://example.com?filter%5Bname%5D=alice",
+			expected: "curl -X GET 'http://example.com?filter%5Bname%5D=alice'",
+		},
+		{
 			name:     "With Special Characters in URL",
 			method:   "GET",
 			url:      "http://example.com/path with spaces",
