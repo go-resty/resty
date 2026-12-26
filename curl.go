@@ -66,9 +66,11 @@ func buildCurlCmd(req *Request) string {
 	if isStringEmpty(url) {
 		url = unexecutedRequestURL
 	}
-	urlString := cmdQuote(url)
-
-	curl += urlString
+	// Shell quoting doesn't prevent curl from expanding URL ranges and lists.
+	if strings.ContainsAny(url, "[]{}") {
+		curl += "--globoff "
+	}
+	curl += cmdQuote(url)
 	return curl
 }
 
