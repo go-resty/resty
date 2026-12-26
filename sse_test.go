@@ -306,6 +306,36 @@ func TestSSEParseRetryRequiresASCIIDigits(t *testing.T) {
 	}
 }
 
+func TestSSESourceZeroRetryOverridesClientWait(t *testing.T) {
+	var requests atomic.Int32
+	ts := createTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch requests.Add(1) {
+		case 1:
+			_, _ = io.WriteString(w, "retry: 0\n\n")
+		case 2:
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			_, _ = io.WriteString(w, "data: ready\n\n")
+		}
+	})
+	defer ts.Close()
+
+	var data string
+	es := createSSESource(t, ts.URL, func(e any) { data = e.(*SSE).Data }, nil).
+		SetRetryCount(1).
+		SetRetryWaitTime(time.Minute).
+		SetRetryMaxWaitTime(time.Minute)
+	assertErrorIs(t, io.EOF, es.Get())
+
+	// The second Get must retry the failed connection without waiting a minute.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	assertErrorIs(t, io.EOF, es.SetContext(ctx).Get())
+	assertEqual(t, int32(3), requests.Load())
+	assertEqual(t, "ready", data)
+}
+
 func TestSSESourceRetryReusesRequestBody(t *testing.T) {
 	const payload = `{"test":"retry-body"}`
 
