@@ -119,6 +119,7 @@ func NewSSESource() *SSESource {
 		retryWaitTime:    defaultWaitTime,
 		retryMaxWaitTime: defaultMaxWaitTime,
 		retryConditions:  make([]RetryConditionFunc, 0),
+		serverSentRetry:  -1, // No retry field received yet. Zero is a valid delay.
 		maxBufSize:       defaultSseMaxBufSize,
 		onEvent:          make(map[string]*callback),
 		log:              createLogger(),
@@ -676,7 +677,7 @@ func (sse *SSESource) connect() (*http.Response, error) {
 	sse.lock.RUnlock()
 
 	var backoff *backoffWithJitter
-	if serverSentRetry > 0 {
+	if serverSentRetry >= 0 {
 		backoff = newBackoffWithJitter(serverSentRetry, serverSentRetry)
 	} else {
 		backoff = newBackoffWithJitter(retryWaitTime, retryMaxWaitTime)
