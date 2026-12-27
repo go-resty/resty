@@ -293,7 +293,7 @@ func (r *Request) SetHeaderVerbatimAny(header string, value any) *Request {
 // SetQueryParam method sets a single parameter and its value in the current request.
 // It will be formed as a query string for the request.
 //
-// For Example: `search=kitchen%20papers&size=large` in the URL after the `?` mark.
+// For Example: `search=kitchen+papers&size=large` in the URL after the `?` mark.
 //
 //	client.R().
 //		SetQueryParam("search", "kitchen papers").
@@ -329,7 +329,7 @@ func (r *Request) SetQueryParamAny(param string, value any) *Request {
 // SetQueryParams method sets multiple parameters and their values at one go in the current request.
 // It will be formed as a query string for the request.
 //
-// For Example: `search=kitchen%20papers&size=large` in the URL after the `?` mark.
+// For Example: `search=kitchen+papers&size=large` in the URL after the `?` mark.
 //
 //	client.R().
 //		SetQueryParams(map[string]string{
