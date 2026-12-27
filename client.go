@@ -2505,8 +2505,8 @@ func (c *Client) cbRequestError() {
 // Executes method executes the given `Request` object and returns
 // response or error.
 func (c *Client) execute(req *Request) (*Response, error) {
-	if c.RateLimiter() != nil {
-		if err := c.RateLimiter().Allow(req.Context()); err != nil {
+	if limiter := c.RateLimiter(); limiter != nil {
+		if err := limiter.Allow(req.Context()); err != nil {
 			return nil, err
 		}
 	}

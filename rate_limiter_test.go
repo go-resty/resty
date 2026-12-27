@@ -7,6 +7,7 @@ package resty
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync/atomic"
@@ -290,4 +291,38 @@ func TestRateLimiterErrorWithoutContextCause(t *testing.T) {
 	err := rateLimitError(context.Background())
 	assertEqual(t, ErrRateLimitExceeded, err)
 	assertErrorIs(t, ErrRateLimitExceeded, err)
+}
+
+func TestClientRateLimiterConcurrentConfiguration(t *testing.T) {
+	c := New()
+	defer c.Close()
+	stopBeforeNetwork := errors.New("stop before transport")
+	c.SetRequestMiddlewares(func(*Client, *Request) error { return stopBeforeNetwork })
+	// This limiter always returns promptly, so the test exercises configuration
+	// races rather than token waits.
+	alwaysAllow := &customTestLimiter{allow: true, calls: new(atomic.Int32)}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	ready := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.SetRateLimiter(alwaysAllow)
+		close(ready)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				c.SetRateLimiter(alwaysAllow)
+				c.SetRateLimiter(nil)
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	<-ready
+
+	for range 10000 {
+		_, err := c.R().Get("http://unused.invalid/")
+		assertErrorIs(t, stopBeforeNetwork, err)
+	}
 }
