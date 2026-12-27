@@ -528,7 +528,7 @@ func (c *Client) QueryParams() url.Values {
 // SetQueryParam method sets a single parameter and its value in the client instance.
 // It will be formed as a query string for the request.
 //
-//	For Example: `search=kitchen%20papers&size=large`
+//	For Example: `search=kitchen+papers&size=large`
 //
 // In the URL after the `?` mark. These query params will be added to all the requests raised from
 // this client instance. Also, it can be overridden at the request level.
@@ -569,7 +569,7 @@ func (c *Client) SetQueryParamAny(param string, value any) *Client {
 // SetQueryParams method sets multiple parameters and their values at one go in the client instance.
 // It will be formed as a query string for the request.
 //
-//	For Example: `search=kitchen%20papers&size=large`
+//	For Example: `search=kitchen+papers&size=large`
 //
 // In the URL after the `?` mark. These query params will be added to all the requests raised from this
 // client instance. Also, it can be overridden at the request level.
