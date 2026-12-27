@@ -57,8 +57,13 @@ type (
 	ContentDecompresser func(io.ReadCloser) (io.ReadCloser, error)
 )
 
+// noEscapeHTMLWriter passes the request's preference to the built-in JSON
+// encoder without changing how registered encoders are selected.
+type noEscapeHTMLWriter struct{ *bytes.Buffer }
+
 func encodeJSON(w io.Writer, v any) error {
-	return encodeJSONEscapeHTML(w, v, true)
+	_, noEscape := w.(noEscapeHTMLWriter)
+	return encodeJSONEscapeHTML(w, v, !noEscape)
 }
 
 func encodeJSONEscapeHTML(w io.Writer, v any, esc bool) error {

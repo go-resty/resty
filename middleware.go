@@ -626,10 +626,9 @@ func handleRequestBody(c *Client, r *Request) error {
 		r.bodyBuf.WriteString(body)
 	default:
 		encKey := inferContentTypeMapKey(contentType)
-		if jsonKey == encKey {
-			if !r.jsonEscapeHTML {
-				return encodeJSONEscapeHTML(r.bodyBuf, r.Body, r.jsonEscapeHTML)
-			}
+		var w io.Writer = r.bodyBuf
+		if jsonKey == encKey && !r.jsonEscapeHTML {
+			w = noEscapeHTMLWriter{r.bodyBuf}
 		} else if xmlKey == encKey {
 			if inferKind(r.Body) != reflect.Struct {
 				releaseBuffer(r.bodyBuf)
@@ -645,7 +644,7 @@ func handleRequestBody(c *Client, r *Request) error {
 			r.bodyBuf = nil
 			return fmt.Errorf("resty: content-type encoder not found for %s", contentType)
 		}
-		if err := encFunc(r.bodyBuf, r.Body); err != nil {
+		if err := encFunc(w, r.Body); err != nil {
 			releaseBuffer(r.bodyBuf)
 			r.bodyBuf = nil
 			return err

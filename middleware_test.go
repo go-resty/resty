@@ -902,6 +902,71 @@ func TestParseRequestBody(t *testing.T) {
 	}
 }
 
+func TestHandleRequestBodyJSONEncoder(t *testing.T) {
+	body := map[string]string{"html": "<>&"}
+	encoder := func(output string) ContentTypeEncoder {
+		return func(w io.Writer, v any) error {
+			_, err := io.WriteString(w, output)
+			return err
+		}
+	}
+
+	t.Run("exact content type takes precedence with client escaping disabled", func(t *testing.T) {
+		c := dcnl().SetJSONEscapeHTML(false).
+			AddContentTypeEncoder(jsonContentType, encoder(`"exact"`)).
+			AddContentTypeEncoder(jsonKey, encoder(`"fallback"`))
+		r := c.R().SetHeader(hdrContentTypeKey, jsonContentType).SetBody(body)
+		err := handleRequestBody(c, r)
+		defer releaseBuffer(r.bodyBuf)
+		assertNil(t, err)
+		assertEqual(t, `"exact"`, r.bodyBuf.String())
+	})
+
+	t.Run("custom json fallback with request escaping disabled", func(t *testing.T) {
+		c := dcnl().AddContentTypeEncoder(jsonContentType, encoder(`"exact"`)).
+			AddContentTypeEncoder(jsonKey, encoder(`"fallback"`))
+		r := c.R().SetJSONEscapeHTML(false).SetHeader(hdrContentTypeKey, "application/problem+json").SetBody(body)
+		err := handleRequestBody(c, r)
+		defer releaseBuffer(r.bodyBuf)
+		assertNil(t, err)
+		assertEqual(t, `"fallback"`, r.bodyBuf.String())
+	})
+
+	t.Run("custom encoder error", func(t *testing.T) {
+		wantErr := errors.New("cannot encode body")
+		c := dcnl().AddContentTypeEncoder(jsonContentType, func(io.Writer, any) error { return wantErr })
+		r := c.R().SetJSONEscapeHTML(false).SetHeader(hdrContentTypeKey, jsonContentType).SetBody(body)
+		err := handleRequestBody(c, r)
+		defer releaseBuffer(r.bodyBuf)
+		assertErrorIs(t, wantErr, err)
+		assertNil(t, r.bodyBuf)
+	})
+
+	t.Run("built-in encoder error clears the buffer", func(t *testing.T) {
+		c := dcnl().SetJSONEscapeHTML(false)
+		r := c.R().SetBody(brokenMarshalJSON{})
+		err := handleRequestBody(c, r)
+		defer releaseBuffer(r.bodyBuf)
+		assertNotNil(t, err)
+		assertNil(t, r.bodyBuf)
+	})
+
+	t.Run("built-in encoder honors request override", func(t *testing.T) {
+		c := dcnl().SetJSONEscapeHTML(false)
+		r := c.R().SetBody(body)
+		err := handleRequestBody(c, r)
+		defer releaseBuffer(r.bodyBuf)
+		assertNil(t, err)
+		assertEqual(t, `{"html":"<>&"}`+"\n", r.bodyBuf.String())
+
+		r = c.R().SetJSONEscapeHTML(true).SetBody(body)
+		err = handleRequestBody(c, r)
+		defer releaseBuffer(r.bodyBuf)
+		assertNil(t, err)
+		assertEqual(t, `{"html":"\u003c\u003e\u0026"}`+"\n", r.bodyBuf.String())
+	})
+}
+
 func TestMiddlewareSaveToFileErrorCases(t *testing.T) {
 	c := dcnl()
 	tempDir := t.TempDir()
