@@ -81,38 +81,26 @@ type (
 //
 // This is the default debug log formatter used by Resty.
 func DebugLogFormatter(dl *DebugLog) string {
-	debugLog := "\n==============================================================================\n"
-
-	req := dl.Request
-	if len(req.CurlCmd) > 0 {
-		debugLog += "~~~ REQUEST(CURL) ~~~\n" +
-			fmt.Sprintf("	%v\n", req.CurlCmd)
+	const border = "==============================================================================\n"
+	const divider = "------------------------------------------------------------------------------\n"
+	req, res := dl.Request, dl.Response
+	var curl, trace string
+	if req.CurlCmd != "" {
+		curl = "~~~ REQUEST(CURL) ~~~\n\t" + req.CurlCmd + "\n"
 	}
-	debugLog += "~~~ REQUEST ~~~\n" +
-		fmt.Sprintf("CORRELATION ID: %s\n", req.CorrelationID) +
-		fmt.Sprintf("%s  %s  %s\n", req.Method, req.URI, req.Proto) +
-		fmt.Sprintf("HOST   : %s\n", req.Host) +
-		fmt.Sprintf("HEADERS:\n%s\n", composeHeaders(req.Header)) +
-		fmt.Sprintf("BODY   :\n%v\n", req.Body) +
-		fmt.Sprintf("ATTEMPT       : %d\n", req.Attempt) +
-		"------------------------------------------------------------------------------\n"
-
-	res := dl.Response
-	debugLog += "~~~ RESPONSE ~~~\n" +
-		fmt.Sprintf("STATUS       : %s\n", res.Status) +
-		fmt.Sprintf("PROTO        : %s\n", res.Proto) +
-		fmt.Sprintf("RECEIVED AT  : %v\n", res.ReceivedAt.Format(time.RFC3339Nano)) +
-		fmt.Sprintf("DURATION     : %v\n", res.Duration) +
-		"HEADERS      :\n" +
-		composeHeaders(res.Header) + "\n" +
-		fmt.Sprintf("BODY         :\n%v\n", res.Body)
 	if dl.TraceInfo != nil {
-		debugLog += "------------------------------------------------------------------------------\n"
-		debugLog += fmt.Sprintf("%v\n", dl.TraceInfo)
+		trace = divider + dl.TraceInfo.String() + "\n"
 	}
-	debugLog += "==============================================================================\n"
 
-	return debugLog
+	return fmt.Sprintf("\n"+border+"%s~~~ REQUEST ~~~\n"+
+		"CORRELATION ID: %s\n%s  %s  %s\nHOST   : %s\n"+
+		"HEADERS:\n%s\nBODY   :\n%s\nATTEMPT       : %d\n"+divider+
+		"~~~ RESPONSE ~~~\nSTATUS       : %s\nPROTO        : %s\n"+
+		"RECEIVED AT  : %s\nDURATION     : %v\nHEADERS      :\n%s\nBODY         :\n%s\n%s"+border,
+		curl, req.CorrelationID, req.Method, req.URI, req.Proto, req.Host,
+		composeHeaders(req.Header), req.Body, req.Attempt,
+		res.Status, res.Proto, res.ReceivedAt.Format(time.RFC3339Nano), res.Duration,
+		composeHeaders(res.Header), res.Body, trace)
 }
 
 // DebugLogJSONFormatter formats a [DebugLog] as a JSON string.

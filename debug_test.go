@@ -205,3 +205,26 @@ func TestDebugLoggerNilSafeguards(t *testing.T) {
 	res := &Response{Request: req}
 	debugLogger(c, res)
 }
+
+func TestDebugLogFormatterLayout(t *testing.T) {
+	dl := &DebugLog{
+		Request: &DebugLogRequest{Method: "GET", URI: "/a%20b", Proto: "HTTP/1.1", Host: "example.org", Attempt: 2, CorrelationID: "id",
+			Header: http.Header{"X-Test": {"a", "b"}}, Body: "one\ntwo"},
+		Response: &DebugLogResponse{Status: "400 Bad Request", Proto: "HTTP/1.1", Body: "100%"},
+	}
+	border := strings.Repeat("=", 78) + "\n"
+	divider := strings.Repeat("-", 78) + "\n"
+	want := "~~~ REQUEST ~~~\nCORRELATION ID: id\nGET  /a%20b  HTTP/1.1\nHOST   : example.org\n" +
+		"HEADERS:\n\tX-Test: a, b\nBODY   :\none\ntwo\nATTEMPT       : 2\n" + divider +
+		"~~~ RESPONSE ~~~\nSTATUS       : 400 Bad Request\nPROTO        : HTTP/1.1\n" +
+		"RECEIVED AT  : 0001-01-01T00:00:00Z\nDURATION     : 0s\nHEADERS      :\n\nBODY         :\n100%\n"
+	if got := DebugLogFormatter(dl); got != "\n"+border+want+border {
+		t.Fatalf("unexpected log: %q", got)
+	}
+	dl.Request.CurlCmd = "curl example.org"
+	dl.TraceInfo = &TraceInfo{}
+	want = "\n" + border + "~~~ REQUEST(CURL) ~~~\n\tcurl example.org\n" + want + divider + dl.TraceInfo.String() + "\n" + border
+	if got := DebugLogFormatter(dl); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
