@@ -68,6 +68,7 @@ func RedirectFlexiblePolicy(noOfRedirect int) RedirectPolicy {
 
 // RedirectDomainCheckPolicy creates a [RedirectPolicy] that only allows redirects
 // to the specified hostnames. Redirects to any other host are stopped with an error.
+// A hostname without a port matches any port; "host:port" matches that port only.
 //
 //	client.SetRedirectPolicy(resty.RedirectDomainCheckPolicy("host1.com", "host2.org", "host3.net"))
 func RedirectDomainCheckPolicy(hostnames ...string) RedirectPolicy {
@@ -77,7 +78,7 @@ func RedirectDomainCheckPolicy(hostnames ...string) RedirectPolicy {
 	}
 
 	return RedirectPolicyFunc(func(req *http.Request, via []*http.Request) error {
-		if ok := hosts[strings.ToLower(req.URL.Host)]; !ok {
+		if !hosts[strings.ToLower(req.URL.Host)] && !hosts[strings.ToLower(req.URL.Hostname())] {
 			return errors.New("resty: redirect is not allowed as per DomainCheckRedirectPolicy")
 		}
 		checkHostAndAddHeaders(req, via)

@@ -124,3 +124,28 @@ func TestCheckHostAndAddHeadersDoesNotClobberExistingHeaders(t *testing.T) {
 	assertEqual(t, 1, len(cur.Header["Cookie"]))
 	assertEqual(t, "yes", cur.Header.Get("X-Only-On-Original"))
 }
+
+func TestRedirectDomainCheckPolicyWithPort(t *testing.T) {
+	testCases := []struct {
+		name    string
+		allowed string
+		target  string
+		isError bool
+	}{
+		{name: "hostname matches URL with port", allowed: "example.com", target: "https://example.com:8443/"},
+		{name: "hostname matches URL with default port", allowed: "Example.com", target: "https://example.com:443/"},
+		{name: "host and port match", allowed: "example.com:8443", target: "https://example.com:8443/"},
+		{name: "different port", allowed: "example.com:8443", target: "https://example.com:9443/", isError: true},
+		{name: "different hostname", allowed: "example.com", target: "https://example.org:8443/", isError: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := mustReq(t, http.MethodGet, tc.target)
+			via := []*http.Request{mustReq(t, http.MethodGet, "https://origin.test/")}
+
+			err := RedirectDomainCheckPolicy(tc.allowed).Apply(req, via)
+			assertEqual(t, tc.isError, err != nil)
+		})
+	}
+}
