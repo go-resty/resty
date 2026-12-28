@@ -312,7 +312,19 @@ func (r *Response) wrapContentDecompresser() error {
 		return nil
 	}
 
-	if decFunc, f := r.Request.client.ContentDecompressers()[strings.ToLower(ce)]; f {
+	coding := strings.ToLower(ce)
+	decompressers := r.Request.client.ContentDecompressers()
+	decFunc, found := decompressers[coding]
+	if !found {
+		switch coding {
+		case "identity": // no encoding was applied
+			return nil
+		case "x-gzip": // alias of gzip, RFC 9110 section 8.4.1.3
+			decFunc, found = decompressers["gzip"]
+		}
+	}
+
+	if found {
 		// Accept an absent encoded body, but do not hide truncated streams.
 		br := bufio.NewReader(r.Body)
 		if _, err := br.Peek(1); err != nil {
