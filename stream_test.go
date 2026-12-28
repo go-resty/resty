@@ -1303,3 +1303,31 @@ func TestResponseReadErrorPreservesBodyAndClosesSource(t *testing.T) {
 		})
 	}
 }
+
+func TestContentEncodingIdentityAndXGzip(t *testing.T) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, err := zw.Write([]byte("hello"))
+	assertNil(t, err)
+	assertNil(t, zw.Close())
+
+	ts := createTestServer(func(w http.ResponseWriter, r *http.Request) {
+		encoding := r.URL.Query().Get("encoding")
+		w.Header().Set(hdrContentEncodingKey, encoding)
+		if strings.EqualFold(encoding, "identity") {
+			_, _ = w.Write([]byte("hello"))
+			return
+		}
+		_, _ = w.Write(buf.Bytes())
+	})
+	defer ts.Close()
+
+	c := dcnl()
+	for _, encoding := range []string{"identity", "x-gzip", "X-GZIP"} {
+		t.Run(encoding, func(t *testing.T) {
+			res, err := c.R().SetQueryParam("encoding", encoding).Get(ts.URL)
+			assertNil(t, err)
+			assertEqual(t, "hello", res.String())
+		})
+	}
+}
