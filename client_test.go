@@ -1145,6 +1145,40 @@ func TestDeflateCompress(t *testing.T) {
 	}
 }
 
+func TestContentEncodingWithoutResponseBody(t *testing.T) {
+	ts := createTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "br")
+		w.Header().Set("ETag", `"current"`)
+		if r.Header.Get("If-None-Match") == `"current"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Length", "123")
+		w.WriteHeader(http.StatusOK)
+	})
+	defer ts.Close()
+
+	c := New()
+	defer c.Close()
+
+	t.Run("HEAD", func(t *testing.T) {
+		resp, err := c.R().Head(ts.URL)
+		assertError(t, err)
+		assertEqual(t, http.StatusOK, resp.StatusCode())
+		assertEqual(t, "br", resp.Header().Get("Content-Encoding"))
+		assertEqual(t, "123", resp.Header().Get("Content-Length"))
+		assertEqual(t, "", resp.String())
+	})
+	t.Run("304", func(t *testing.T) {
+		resp, err := c.R().SetHeader("If-None-Match", `"current"`).Get(ts.URL)
+		assertError(t, err)
+		assertEqual(t, http.StatusNotModified, resp.StatusCode())
+		assertEqual(t, "br", resp.Header().Get("Content-Encoding"))
+		assertEqual(t, `"current"`, resp.Header().Get("ETag"))
+		assertEqual(t, "", resp.String())
+	})
+}
+
 type lzwReader struct {
 	s io.ReadCloser
 	r io.ReadCloser

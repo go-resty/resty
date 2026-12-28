@@ -307,6 +307,12 @@ func (r *Response) wrapCopyReadCloser() {
 }
 
 func (r *Response) wrapContentDecompresser() error {
+	// HEAD and 304 responses have no content to decode; their headers
+	// describe the selected representation and should be left intact.
+	if r.Request.Method == MethodHead || r.StatusCode() == http.StatusNotModified {
+		return nil
+	}
+
 	ce := r.Header().Get(hdrContentEncodingKey)
 	if isStringEmpty(ce) {
 		return nil
