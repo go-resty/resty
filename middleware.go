@@ -681,14 +681,9 @@ func MiddlewareResponseAutoParse(c *Client, res *Response) (err error) {
 	))
 	decKey := inferContentTypeMapKey(rct)
 	decFunc, found := c.inferContentTypeDecoder(rct, decKey)
-	if !found {
-		// the Content-Type decoder is not found; just read all the body bytes
-		err = res.readAll()
-		return
-	}
 
 	// HTTP status code > 199 and < 300, considered as Result
-	if res.IsStatusSuccess() && res.Request.Result != nil {
+	if found && res.IsStatusSuccess() && res.Request.Result != nil {
 		res.Request.ResultError = nil
 		defer closeq(res.Body)
 		err = decFunc(res.Body, res.Request.Result)
@@ -697,7 +692,7 @@ func MiddlewareResponseAutoParse(c *Client, res *Response) (err error) {
 	}
 
 	// HTTP status code > 399, considered as Error
-	if res.IsStatusFailure() {
+	if found && res.IsStatusFailure() {
 		// global error type registered at client-instance
 		if res.Request.ResultError == nil {
 			res.Request.ResultError = c.newErrorInterface()
@@ -711,10 +706,9 @@ func MiddlewareResponseAutoParse(c *Client, res *Response) (err error) {
 		}
 	}
 
-	// A decoder exists, but no result object was registered for this status code,
-	// so nothing above consumed the body. Read it here: leaving it open holds the
-	// connection out of the keep-alive pool for the life of the process, and it
-	// keeps [Response.String] and [Response.Bytes] working on this path.
+	// No decoder or result object consumed the body for this status code.
+	// Read it here to release the connection back to the keep-alive pool
+	// and keep [Response.String] and [Response.Bytes] working on this path.
 	//
 	// The exception is a save-to-file response, whose body belongs to
 	// [MiddlewareResponseSaveToFile] further down the chain; buffering it here
@@ -797,6 +791,8 @@ func MiddlewareResponseSaveToFile(c *Client, res *Response) error {
 		return nil
 	}
 
+	defer closeq(res.Body)
+
 	file := res.Request.ResponseSaveFileName
 	if isStringEmpty(file) {
 		cntDispositionValue := res.Header().Get(hdrContentDisposition)
@@ -844,10 +840,7 @@ func MiddlewareResponseSaveToFile(c *Client, res *Response) error {
 		return err
 	}
 
-	defer func() {
-		closeq(outFile)
-		closeq(res.Body)
-	}()
+	defer closeq(outFile)
 
 	// io.Copy reads maximum 32kb size, it is perfect for large file download too
 	res.size, err = ioCopy(outFile, res.Body)
