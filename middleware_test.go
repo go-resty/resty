@@ -902,6 +902,24 @@ func TestParseRequestBody(t *testing.T) {
 	}
 }
 
+func TestMiddlewareSaveToFileStreamsBinaryResponse(t *testing.T) {
+	const payload = "binary\x00payload"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = io.WriteString(w, payload)
+	}))
+	defer ts.Close()
+
+	file := filepath.Join(t.TempDir(), "download.bin")
+	resp, err := dcnlr().SetResponseSaveFileName(file).Get(ts.URL)
+	assertError(t, err)
+	assertEqual(t, 0, len(resp.bodyBytes), "file downloads should not retain a copy of the body")
+	assertEqual(t, int64(len(payload)), resp.Size())
+	got, err := os.ReadFile(file)
+	assertError(t, err)
+	assertEqual(t, payload, string(got))
+}
+
 func TestMiddlewareSaveToFileErrorCases(t *testing.T) {
 	c := dcnl()
 	tempDir := t.TempDir()
@@ -928,8 +946,14 @@ func TestMiddlewareSaveToFileErrorCases(t *testing.T) {
 	// file create error
 	req2 := c.R()
 	req2.SetResponseSaveFileName(filepath.Join(tempDir, "sample.txt"))
-	err2 := MiddlewareResponseSaveToFile(c, &Response{Request: req2})
+	body := newTrackedBody("download")
+	err2 := MiddlewareResponseSaveToFile(c, &Response{Request: req2, Body: body})
 	assertEqual(t, errFileMsg, err2.Error())
+	select {
+	case <-body.closed:
+	default:
+		t.Fatal("response body left open after file creation failed")
+	}
 }
 
 func TestMiddlewareSaveToFileCopyError(t *testing.T) {
