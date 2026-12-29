@@ -1873,3 +1873,29 @@ func TestMultipartStreamedReaderContentLengthFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestSaveToFileClosesResponseOnCreateError(t *testing.T) {
+	body := &curlTrackingReadCloser{Reader: strings.NewReader("{}")}
+	transport := &ctxCaptureTransport{rt: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			Request:    req,
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       body,
+		}, nil
+	})}
+	c := dcnl().SetTransport(transport).SetTimeout(time.Minute)
+	defer c.Close()
+
+	// A directory cannot be opened as the download file.
+	_, err := c.R().SetResponseSaveFileName(t.TempDir()).Get("https://example.com/download")
+	if err == nil {
+		t.Fatal("expected file creation to fail")
+	}
+	if body.closed != 1 {
+		t.Errorf("response body closed %d times, want 1", body.closed)
+	}
+	if !errIsContextCanceled(transport.ctx.Err()) {
+		t.Errorf("request context still active after download failed: %v", transport.ctx.Err())
+	}
+}

@@ -797,6 +797,9 @@ func MiddlewareResponseSaveToFile(c *Client, res *Response) error {
 		return nil
 	}
 
+	// Release the response even if preparing the destination fails before copying.
+	defer closeq(res.Body)
+
 	file := res.Request.ResponseSaveFileName
 	if isStringEmpty(file) {
 		cntDispositionValue := res.Header().Get(hdrContentDisposition)
@@ -844,10 +847,7 @@ func MiddlewareResponseSaveToFile(c *Client, res *Response) error {
 		return err
 	}
 
-	defer func() {
-		closeq(outFile)
-		closeq(res.Body)
-	}()
+	defer closeq(outFile)
 
 	// io.Copy reads maximum 32kb size, it is perfect for large file download too
 	res.size, err = ioCopy(outFile, res.Body)
