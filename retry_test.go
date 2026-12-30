@@ -878,3 +878,67 @@ func TestResetMultipartFieldReaders(t *testing.T) {
 	assertEqual(t, 500, resp.StatusCode())
 	assertNil(t, err)
 }
+
+type trackingReadCloser struct {
+	io.Reader
+	closed bool
+}
+
+func (b *trackingReadCloser) Close() error {
+	b.closed = true
+	return nil
+}
+
+type retryBodyTransport struct {
+	statuses []int
+	bodies   []*trackingReadCloser
+	attempt  int
+}
+
+func (t *retryBodyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	status := t.statuses[t.attempt]
+	body := &trackingReadCloser{Reader: strings.NewReader("body")}
+	t.bodies = append(t.bodies, body)
+	t.attempt++
+
+	return &http.Response{
+		StatusCode:    status,
+		Status:        fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Header:        make(http.Header),
+		Body:          body,
+		ContentLength: 4,
+		Request:       req,
+	}, nil
+}
+
+func TestClientRetryClosesDiscardedDoNotParseResponses(t *testing.T) {
+	transport := &retryBodyTransport{
+		statuses: []int{
+			http.StatusServiceUnavailable,
+			http.StatusServiceUnavailable,
+			http.StatusOK,
+		},
+	}
+	client := dc().
+		SetTransport(transport).
+		SetRetryCount(2).
+		SetRetryWaitTime(time.Millisecond).
+		SetRetryMaxWaitTime(time.Millisecond).
+		AddRetryCondition(func(resp *Response, err error) bool {
+			return err != nil || resp.StatusCode() == http.StatusServiceUnavailable
+		})
+
+	resp, err := client.R().
+		SetDoNotParseResponse(true).
+		Get("http://example.invalid/")
+
+	assertError(t, err)
+	assertEqual(t, http.StatusOK, resp.StatusCode())
+	assertEqual(t, 3, len(transport.bodies))
+	assertEqual(t, true, transport.bodies[0].closed)
+	assertEqual(t, true, transport.bodies[1].closed)
+	assertEqual(t, false, transport.bodies[2].closed)
+
+	assertError(t, resp.RawBody().Close())
+	assertEqual(t, true, transport.bodies[2].closed)
+}
