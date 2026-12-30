@@ -164,6 +164,12 @@ func Backoff(operation func() (*Response, error), options ...Option) error {
 
 		select {
 		case <-time.After(waitTime):
+			// The caller only receives the final response, so close the body of
+			// the discarded attempt before starting the next one. This matters
+			// for SetDoNotParseResponse, where execute leaves the body open.
+			if resp != nil && resp.RawResponse != nil && resp.RawResponse.Body != nil {
+				closeq(resp.RawResponse.Body)
+			}
 		case <-ctx.Done():
 			return ctx.Err()
 		}
