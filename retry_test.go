@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"strings"
@@ -877,4 +878,102 @@ func TestResetMultipartFieldReaders(t *testing.T) {
 
 	assertEqual(t, 500, resp.StatusCode())
 	assertNil(t, err)
+}
+
+func TestRetryRequestBodyReader(t *testing.T) {
+	var bodies []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		if len(bodies) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer ts.Close()
+
+	c := dc().
+		SetRetryCount(1).
+		SetRetryWaitTime(time.Millisecond).
+		SetRetryMaxWaitTime(time.Millisecond).
+		AddRetryCondition(func(r *Response, err error) bool {
+			return err != nil || r.StatusCode() == http.StatusServiceUnavailable
+		})
+
+	for _, body := range []io.Reader{
+		strings.NewReader("hello"),
+		bytes.NewBufferString("hello"),
+	} {
+		bodies = nil
+		resp, err := c.R().SetBody(body).Post(ts.URL)
+		assertNil(t, err)
+		assertEqual(t, http.StatusOK, resp.StatusCode())
+		assertEqual(t, []string{"hello", "hello"}, bodies)
+	}
+}
+
+func TestRetryRequestBodyNonSeekableReader(t *testing.T) {
+	var bodies []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer ts.Close()
+
+	c := dc().
+		SetRetryCount(1).
+		SetRetryWaitTime(time.Millisecond).
+		SetRetryMaxWaitTime(time.Millisecond).
+		AddRetryCondition(func(r *Response, err error) bool {
+			return err != nil || r.StatusCode() == http.StatusServiceUnavailable
+		})
+
+	// Wrap the reader so it no longer exposes io.Seeker.
+	body := struct{ io.Reader }{strings.NewReader("hello")}
+	_, err := c.R().SetBody(body).Post(ts.URL)
+	assertErrorIs(t, ErrReaderNotSeekable, err)
+	assertEqual(t, []string{"hello"}, bodies)
+}
+
+func TestRetryRequestBodyReaderSeekError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer ts.Close()
+
+	body := &failingSeeker{bytes.NewReader([]byte("hello"))}
+	c := dc().
+		SetRetryCount(1).
+		SetRetryWaitTime(time.Millisecond).
+		SetRetryMaxWaitTime(time.Millisecond).
+		AddRetryCondition(func(r *Response, err error) bool {
+			return err != nil || r.StatusCode() == http.StatusServiceUnavailable
+		})
+
+	_, err := c.R().SetBody(body).Post(ts.URL)
+	assertErrorIs(t, errSeekFailure, err)
+}
+
+func TestRetryRequestBodyNil(t *testing.T) {
+	attempts := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer ts.Close()
+
+	c := dc().
+		SetRetryCount(1).
+		SetRetryWaitTime(time.Millisecond).
+		SetRetryMaxWaitTime(time.Millisecond).
+		AddRetryCondition(func(r *Response, err error) bool {
+			return err != nil || r.StatusCode() == http.StatusServiceUnavailable
+		})
+
+	resp, err := c.R().Post(ts.URL)
+	assertNil(t, err)
+	assertEqual(t, http.StatusOK, resp.StatusCode())
+	assertEqual(t, 2, attempts)
 }

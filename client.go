@@ -1311,6 +1311,10 @@ func (c *Client) execute(req *Request) (*Response, error) {
 
 var ErrResponseBodyTooLarge = errors.New("resty: response body too large")
 
+// ErrReaderNotSeekable is returned when a non-seekable request body reader is
+// used with a retry attempt, because the body cannot be rewound and resent.
+var ErrReaderNotSeekable = errors.New("resty: reader is not seekable on request retry")
+
 // https://github.com/golang/go/issues/51115
 // [io.LimitedReader] can only return [io.EOF]
 func readAllWithLimit(r io.Reader, maxSize int) ([]byte, error) {

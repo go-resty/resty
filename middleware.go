@@ -517,6 +517,12 @@ func handleRequestBody(c *Client, r *Request) error {
 
 	switch body := r.Body.(type) {
 	case io.Reader:
+		// Convert a *bytes.Buffer to a *bytes.Reader so its unread content
+		// can be rewound and resent on retries.
+		if b, ok := body.(*bytes.Buffer); ok {
+			body = bytes.NewReader(b.Bytes())
+			r.Body = body
+		}
 		if c.setContentLength || r.setContentLength { // keep backward compatibility
 			r.bodyBuf = acquireBuffer()
 			if _, err := r.bodyBuf.ReadFrom(body); err != nil {
@@ -524,6 +530,18 @@ func handleRequestBody(c *Client, r *Request) error {
 			}
 			r.Body = nil
 		} else {
+			// On retry attempts, rewind seekable readers so the same body is
+			// sent again; fail loudly rather than silently sending an empty
+			// body when the reader cannot be rewound.
+			if r.Attempt > 1 && r.Body != http.NoBody {
+				rs, ok := body.(io.ReadSeeker)
+				if !ok {
+					return ErrReaderNotSeekable
+				}
+				if _, err := rs.Seek(0, io.SeekStart); err != nil {
+					return err
+				}
+			}
 			// Otherwise buffer less processing for `io.Reader`, sounds good.
 			return nil
 		}
