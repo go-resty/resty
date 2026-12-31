@@ -554,3 +554,32 @@ func TestLoadBalancerCoverage(t *testing.T) {
 		}}, nil)
 	})
 }
+
+func TestRoundRobinEmptyAndShrinkRefresh(t *testing.T) {
+	t.Run("no active hosts error", func(t *testing.T) {
+		rr, err := NewRoundRobin()
+		assertNil(t, err)
+		defer rr.Close()
+
+		_, err = rr.Next()
+		assertErrorIs(t, ErrNoActiveHost, err)
+	})
+
+	t.Run("refresh with fewer base urls resets index", func(t *testing.T) {
+		rr, err := NewRoundRobin("https://example1.com", "https://example2.com", "https://example3.com")
+		assertNil(t, err)
+		defer rr.Close()
+
+		_, err = rr.Next()
+		assertNil(t, err)
+		_, err = rr.Next()
+		assertNil(t, err)
+
+		err = rr.Refresh("https://example4.com")
+		assertNil(t, err)
+
+		baseURL, err := rr.Next()
+		assertNil(t, err)
+		assertEqual(t, "https://example4.com", baseURL)
+	})
+}

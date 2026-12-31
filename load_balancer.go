@@ -56,6 +56,10 @@ func (rr *RoundRobin) Next() (string, error) {
 	rr.lock.Lock()
 	defer rr.lock.Unlock()
 
+	if len(rr.baseURLs) == 0 {
+		return "", ErrNoActiveHost
+	}
+
 	baseURL := rr.baseURLs[rr.current]
 	rr.current = (rr.current + 1) % len(rr.baseURLs)
 	return baseURL, nil
@@ -82,6 +86,7 @@ func (rr *RoundRobin) Refresh(baseURLs ...string) error {
 
 	// after processing, assign the updates
 	rr.baseURLs = result
+	rr.current = 0
 	return nil
 }
 
