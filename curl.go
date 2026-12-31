@@ -41,7 +41,7 @@ func buildCurlCmd(req *Request) string {
 	// generate curl body except for io.Reader and multipart request flow
 	// Check content type
 	contentType := req.RawRequest.Header.Get(hdrContentTypeKey)
-	if strings.HasPrefix(contentType, "multipart/form-data") {
+	if strings.HasPrefix(strings.ToLower(contentType), "multipart/form-data") {
 		// Multipart: show placeholder
 		curl += "-F '<fields omitted, see original request>' "
 	} else if req.RawRequest.GetBody != nil {
