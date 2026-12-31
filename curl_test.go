@@ -385,6 +385,22 @@ func TestCurlMultipartFormData(t *testing.T) {
 			hasBody:     true,
 			shouldMatch: "-F '<fields omitted, see original request>'",
 		},
+		{
+			name:        "Multipart form-data mixed case",
+			contentType: "Multipart/Form-Data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW",
+			method:      "POST",
+			url:         "http://example.com/upload",
+			hasBody:     true,
+			shouldMatch: "-F '<fields omitted, see original request>'",
+		},
+		{
+			name:        "Multipart form-data uppercase",
+			contentType: "MULTIPART/FORM-DATA",
+			method:      "POST",
+			url:         "http://example.com/upload",
+			hasBody:     true,
+			shouldMatch: "-F '<fields omitted, see original request>'",
+		},
 	}
 
 	for _, tt := range tests {
