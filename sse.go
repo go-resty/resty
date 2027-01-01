@@ -813,8 +813,12 @@ func (sse *SSESource) listenStream(res *http.Response) error {
 	if prefix, _ := reader.Peek(3); bytes.Equal(prefix, []byte{0xef, 0xbb, 0xbf}) {
 		_, _ = reader.Discard(3)
 	}
+	sse.lock.RLock()
+	maxBufSize := sse.maxBufSize
+	sse.lock.RUnlock()
+
 	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, min(4096, sse.maxBufSize)), sse.maxBufSize)
+	scanner.Buffer(make([]byte, min(4096, maxBufSize)), maxBufSize)
 	scanner.Split(splitSSEEvent)
 
 	for {

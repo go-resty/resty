@@ -913,6 +913,22 @@ func TestSSEParseEventDoesNotCorruptScannerBuffer(t *testing.T) {
 	assertEqual(t, "third", got[1])
 }
 
+// Run with -race. Either buffer limit can hold the message.
+func TestSSESourceConcurrentBufferSize(t *testing.T) {
+	var message string
+	es := NewSSESource().OnMessage(func(e any) {
+		message = e.(*SSE).Data
+	}, nil)
+	res := &http.Response{Body: io.NopCloser(strings.NewReader("data: hello\n\n"))}
+
+	done := make(chan error, 1)
+	go func() { done <- es.listenStream(res) }()
+	es.SetSizeMaxBuffer(64 * 1024)
+
+	assertErrorIs(t, io.EOF, <-done)
+	assertEqual(t, "hello", message)
+}
+
 // connect must not hold the read lock across httpClient.Do, the retry wait, or
 // the nested read locks taken by createRequest and the failure callback: a
 // concurrent Close taking the write lock in between would deadlock both.
