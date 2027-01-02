@@ -2525,6 +2525,9 @@ func (c *Client) execute(req *Request) (*Response, error) {
 	}
 
 	if err := c.executeRequestMiddlewares(req); err != nil {
+		if req.isMultiPart {
+			req.stopMultipart()
+		}
 		c.cbRequestError()
 		return nil, err
 	}
