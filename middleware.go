@@ -515,20 +515,25 @@ func handleMultipart(c *Client, r *Request) error {
 	// production without racing on multipartCancelFunc publication.
 	ctx, cancel := context.WithCancel(r.Context())
 	r.multipartCancelFunc = cancel
-	r.multipartErrChan = make(chan error, 1)
+	// Buffer up to 3 errors (one from writing the body plus mw.Close and
+	// multipartPipeWriterClose in the deferred cleanup) and capture the channel
+	// locally so the producer exits without blocking or racing on Request fields
+	// when Client.execute returns early on a transport or middleware error.
+	errChan := make(chan error, 3)
+	r.multipartErrChan = errChan
 	go func() {
-		defer close(r.multipartErrChan)
+		defer close(errChan)
 		defer func() {
 			if err := mw.Close(); err != nil {
-				r.multipartErrChan <- err
+				errChan <- err
 			}
 			if err := multipartPipeWriterClose(bw); err != nil {
-				r.multipartErrChan <- err
+				errChan <- err
 			}
 		}()
 
 		if err := multipartWriteFormData(mw, r); err != nil {
-			r.multipartErrChan <- err
+			errChan <- err
 			return
 		}
 
@@ -536,7 +541,7 @@ func handleMultipart(c *Client, r *Request) error {
 			if mf.isValues() {
 				for _, v := range mf.Values {
 					if err := multipartWriteField(mw, mf.Name, v); err != nil {
-						r.multipartErrChan <- err
+						errChan <- err
 						return
 					}
 				}
@@ -545,21 +550,21 @@ func handleMultipart(c *Client, r *Request) error {
 
 			partWriter, err := multipartCreatePart(mw, mf.createHeader())
 			if err != nil {
-				r.multipartErrChan <- err
+				errChan <- err
 				return
 			}
 
 			partWriter = mf.wrapProgressCallbackIfPresent(partWriter)
 			if len(mf.tempBuf) > 0 {
 				if _, err = partWriter.Write(mf.tempBuf); err != nil {
-					r.multipartErrChan <- err
+					errChan <- err
 					return
 				}
 			}
 
 			reader := &gracefulStopReader{ctx: ctx, r: mf.Reader}
 			if _, err = ioCopy(partWriter, reader); err != nil {
-				r.multipartErrChan <- err
+				errChan <- err
 				return
 			}
 		}

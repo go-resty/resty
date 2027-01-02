@@ -7,6 +7,7 @@ package resty
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1872,4 +1874,130 @@ func TestMultipartStreamedReaderContentLengthFallback(t *testing.T) {
 			}
 		})
 	}
+}
+
+func countMultipartProducerGoroutines() int {
+	buf := make([]byte, 64*1024)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, len(buf)*2)
+	}
+	count := 0
+	for _, stack := range strings.Split(string(buf), "\n\n") {
+		if strings.Contains(stack, "handleMultipart.func") {
+			count++
+		}
+	}
+	return count
+}
+
+func waitForMultipartProducers(t *testing.T, baseline int) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for {
+		if got := countMultipartProducerGoroutines(); got <= baseline {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("leaked multipart producer goroutines: got %d, want <= %d", countMultipartProducerGoroutines(), baseline)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestMultipartProducerDoesNotLeakOnFailure(t *testing.T) {
+	t.Run("transport connection refused", func(t *testing.T) {
+		baseline := countMultipartProducerGoroutines()
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		closedURL := ts.URL
+		ts.Close()
+
+		c := dcnl()
+		defer c.Close()
+
+		req := c.R().
+			SetMultipartField("file", "payload.bin", "application/octet-stream", bytes.NewReader(bytes.Repeat([]byte("a"), 1<<16)))
+		_, err := req.Post(closedURL)
+		assertNotNil(t, err)
+
+		waitForMultipartProducers(t, baseline)
+	})
+
+	t.Run("server closes connection mid-upload", func(t *testing.T) {
+		baseline := countMultipartProducerGoroutines()
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			buf := make([]byte, 64)
+			_, _ = r.Body.Read(buf)
+			if hj, ok := w.(http.Hijacker); ok {
+				conn, _, err := hj.Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
+			}
+		}))
+		defer ts.Close()
+
+		c := dcnl()
+		defer c.Close()
+
+		req := c.R().
+			SetMultipartField("file", "payload.bin", "application/octet-stream", bytes.NewReader(bytes.Repeat([]byte("b"), 1<<20)))
+		_, err := req.Post(ts.URL)
+		assertNotNil(t, err)
+
+		waitForMultipartProducers(t, baseline)
+	})
+
+	t.Run("request timeout during upload", func(t *testing.T) {
+		baseline := countMultipartProducerGoroutines()
+
+		releaseHandler := make(chan struct{})
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			buf := make([]byte, 64)
+			_, _ = r.Body.Read(buf)
+			<-releaseHandler
+		}))
+		defer func() {
+			close(releaseHandler)
+			ts.Close()
+		}()
+
+		c := dcnl()
+		defer c.Close()
+
+		req := c.R().
+			SetTimeout(50*time.Millisecond).
+			SetMultipartField("file", "payload.bin", "application/octet-stream", bytes.NewReader(bytes.Repeat([]byte("c"), 1<<20)))
+		_, err := req.Post(ts.URL)
+		assertTrue(t, errors.Is(err, context.DeadlineExceeded), "expected deadline exceeded error")
+
+		waitForMultipartProducers(t, baseline)
+	})
+
+	t.Run("request middleware fails after MiddlewareRequestCreate", func(t *testing.T) {
+		baseline := countMultipartProducerGoroutines()
+
+		mwErr := errors.New("rejected by post-create middleware")
+		c := dcnl()
+		defer c.Close()
+		c.SetRequestMiddlewares(
+			MiddlewareRequestCreate,
+			func(*Client, *Request) error {
+				return mwErr
+			},
+		)
+
+		req := c.R().
+			SetMultipartField("file", "payload.bin", "application/octet-stream", bytes.NewReader(bytes.Repeat([]byte("d"), 1<<16)))
+		_, err := req.Post("http://127.0.0.1:1/upload")
+		assertTrue(t, errors.Is(err, mwErr), "expected middleware error")
+
+		waitForMultipartProducers(t, baseline)
+	})
 }
